@@ -1,8 +1,10 @@
 """The recipe: which rows, at what mass, and the solve settings. Defaults are
 the accepted in vivo recipe (three clips of one exam, 2026-09-15, judged on the
-videos): wrapped Doppler rows with power weights, cross-frame Itoh pairs with a
-decaying mass, polar continuity and momentum at 0.3, cold BPX solve, fixed
-step budget.
+videos): wrapped Doppler rows with power weights, cross-frame Itoh pairs at a
+constant mass, fixed fuzzed physics rows (polar continuity and momentum at
+0.3), cold BPX solve, fixed step budget. With the defaults the whole
+experiment is ONE static row system: fit() writes it to rows.npz with its
+content hash, and fit_file() reproduces the solve from that file alone.
 """
 from __future__ import annotations
 
@@ -14,7 +16,7 @@ from dataclasses import dataclass, asdict, field
 import numpy as np
 
 from ._solver import (Context, Axes, ApplyForward, gather_fields_jet, fit_rows,
-                      merge_row_sets, save_rows, SLOT_VAL)
+                      merge_row_sets, save_rows, load_rows, rows_hash, SLOT_VAL)
 from .frame import sector_colloc, polar_residuals
 from .rows import doppler_rows, itoh_rows, physics_ops, physics_rows, bmode_rows, wrap
 
@@ -31,8 +33,9 @@ class Recipe:
     itoh_k: int = 8
     itoh_t_mm: float = 0.3        # mm per frame in the neighbour metric (cross-frame pairs)
     itoh_max: float = 0.25        # pair filter, fraction of m
-    itoh_w0: float = 50.0         # mass at step 0 (x Doppler mass) ...
-    itoh_w: float = 1.0           # ... decaying geometrically to this at the last step
+    itoh_w: float = 20.0          # Itoh mass (x total Doppler weight), CONSTANT: the file is the experiment
+    itoh_w0: float = 20.0         # != itoh_w re-authors a geometric mass schedule w0 -> w over the steps
+                                  # (a homotopy hidden in the row stream — kept only for comparison)
     itoh_zone: float = 0.5        # keep pairs only where max(|s_i|,|s_j|) > zone * vNyq (0 = all)
     itoh_wmin: float = 0.1        # drop pairs with min(w_i, w_j) < wmin * median weight (0 = none)
     # physics rows (mass x total Doppler weight, over n_colloc points per draw)
@@ -43,7 +46,8 @@ class Recipe:
     n_colloc: int = 200_000
     colloc_fuzz: float = 0.5      # cell-unit jitter of the physics rows in the kernel (0 = none)
     redraw: bool = False          # redraw the collocation set at every resample (the pre-fuzz way)
-    resample_every: int = 5       # steps between re-authoring (the Itoh mass schedule rides on it)
+    resample_every: int = 0       # steps between re-authoring (0 = one static row system);
+                                  # needed only by redraw=True or a mass schedule
     # image rows (only with of > 0)
     bmode_sub: int = 5
     bmode_weight: float = 1.0
@@ -146,10 +150,22 @@ def fit(clip, recipe: Recipe = None, out=None, gpu=0, ctx=None, verbose=True):
             f_.write(R.to_json())
     own_ctx = ctx is None
     ctx = ctx or Context(device_index=int(gpu))
-    res = fit_rows(rows_for, None, lo=lo, hi=hi, base_grid=R.base_grid, n_stages=R.n_stages,
+    dynamic = R.redraw or (R.wrap and R.itoh_w0 != R.itoh_w)
+    if dynamic:
+        rows_arg, ops_arg = rows_for, None
+    else:
+        rows_arg, ops_arg = rows_for(grids[-1])          # ONE static system = the experiment
+        if verbose:
+            print(f"row system: {len(rows_arg):,} rows, {ops_arg.n_ops} operators, "
+                  f"hash {rows_hash(rows_arg, ops_arg)[:16]}", flush=True)
+        if out:
+            save_rows(os.path.join(out, "system.npz"), rows_arg, ops_arg)
+    res = fit_rows(rows_arg, ops_arg, lo=lo, hi=hi, base_grid=R.base_grid, n_stages=R.n_stages,
                    steps=R.steps, cg_iters=R.cg_iters, dispatch=True, bpx=True,
-                   resample_every=R.resample_every, tau=(R.tau if R.wrap else 0.0),
-                   callback=(cb if R.wrap else None), seed=R.seed, ctx=ctx, verbose=verbose)
+                   resample_every=(R.resample_every if dynamic else 0),
+                   tau=(R.tau if R.wrap else 0.0),
+                   callback=(cb if dynamic and R.wrap else None), seed=R.seed, ctx=ctx,
+                   verbose=verbose)
     loss = float(res.stage_losses[-1])
     if verbose:
         print(f"fit done in {time.time()-t0:.0f}s, loss {loss:.6g}", flush=True)
@@ -202,3 +218,18 @@ def fit(clip, recipe: Recipe = None, out=None, gpu=0, ctx=None, verbose=True):
         ctx.destroy()
     result["scores"] = scores
     return result
+
+
+def fit_file(system_path, lo, hi, recipe: Recipe = None, gpu=0, ctx=None, verbose=True):
+    """Solve a saved row system (system.npz from fit) with the recipe's solve
+    settings only — the rows ARE the experiment; nothing is re-authored."""
+    R = recipe or Recipe()
+    rows, ops = load_rows(system_path)
+    own_ctx = ctx is None
+    ctx = ctx or Context(device_index=int(gpu))
+    res = fit_rows(rows, ops, lo=lo, hi=hi, base_grid=R.base_grid, n_stages=R.n_stages,
+                   steps=R.steps, cg_iters=R.cg_iters, dispatch=True, bpx=True,
+                   tau=(R.tau if R.wrap else 0.0), seed=R.seed, ctx=ctx, verbose=verbose)
+    if own_ctx:
+        ctx.destroy()
+    return res
