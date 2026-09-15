@@ -1,0 +1,20 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "cardiacrows"
+version = "0.1.0"
+description = "Cardiac colour-flow reconstruction as rows: acquisition-frame Doppler, unwrapping, polar physics and image rows for the vkjet solver"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = ["numpy>=1.24", "scipy>=1.10"]
+# vkjet (the solver) and volkano (its Vulkan binding) are installed from source
+# and put on PYTHONPATH; matplotlib + ffmpeg only for the videos.
+
+[project.optional-dependencies]
+viz = ["matplotlib"]
+dev = ["pytest"]
+
+[tool.setuptools]
+packages = ["cardiacrows"]

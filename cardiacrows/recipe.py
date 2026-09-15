@@ -1,0 +1,190 @@
+"""The recipe: which rows, at what mass, and the solve settings. Defaults are
+the accepted in vivo recipe (three clips of one exam, 2026-09-15, judged on the
+videos): wrapped Doppler rows with power weights, cross-frame Itoh pairs with a
+decaying mass, polar continuity and momentum at 0.3, cold BPX solve, fixed
+step budget.
+"""
+from __future__ import annotations
+
+import json
+import os
+import time
+from dataclasses import dataclass, asdict, field
+
+import numpy as np
+
+from ._solver import (Context, Axes, ApplyForward, gather_fields_jet, fit_rows,
+                      merge_row_sets, save_rows, SLOT_VAL)
+from .frame import sector_colloc, polar_residuals
+from .rows import doppler_rows, itoh_rows, physics_ops, physics_rows, bmode_rows, wrap
+
+
+@dataclass
+class Recipe:
+    # data rows
+    coh_min: float = 0.5          # coherence mask
+    weights: int = 2              # 0 unit, 1 phase-estimate inverse variance, 2 x p_blood mixture
+    n_pack: int = 12              # packet size for the phase-estimate variance
+    wrap: bool = True             # raw wrapped readings + modulus (unwrapping in the solve)
+    tau: float = 0.10             # wrapped-Gaussian temperature, sigma = tau * m (constant)
+    # Itoh pair rows
+    itoh_k: int = 8
+    itoh_t_mm: float = 0.3        # mm per frame in the neighbour metric (cross-frame pairs)
+    itoh_max: float = 0.25        # pair filter, fraction of m
+    itoh_w0: float = 50.0         # mass at step 0 (x Doppler mass) ...
+    itoh_w: float = 1.0           # ... decaying geometrically to this at the last step
+    # physics rows (mass x total Doppler weight, over n_colloc points per draw)
+    cont: float = 0.3
+    mom: float = 0.3
+    of: float = 0.0
+    nu: float = 1e-3              # effective viscosity nu * Lh (flow5 convention)
+    n_colloc: int = 200_000
+    resample_every: int = 5
+    # image rows (only with of > 0)
+    bmode_sub: int = 5
+    bmode_weight: float = 1.0
+    # solve
+    base_grid: tuple = (9, 10, 1, 11)
+    n_stages: int = 4
+    steps: int = 50
+    cg_iters: int = 12
+    t_pad_frames: float = 4.0
+    seed: int = 0
+
+    def to_json(self):
+        return json.dumps(asdict(self), indent=1, default=list)
+
+
+def fit(clip, recipe: Recipe = None, out=None, gpu=0, ctx=None, verbose=True):
+    """Author the row system for `clip` under `recipe`, solve it with vkjet,
+    score it, and (if `out`) write coef.npz / rows.npz / recipe.json.
+    Returns a dict with the coefficients, box, grid and scores."""
+    R = recipe or Recipe()
+    t0 = time.time()
+    m = clip.modulus; vN = clip.vNyq
+    x, s, fi, mask = clip.samples(R.coh_min)
+    n = len(x)
+    if R.weights:
+        w, winfo = clip.phase_weights(mask, n_pack=R.n_pack, mixture=(R.weights >= 2),
+                                      verbose=verbose)
+    else:
+        w, winfo = np.ones(n, np.float32), {}
+    n_w = float(w.sum())
+    lo, hi = clip.box(R.t_pad_frames)
+    Lh = float(max(hi[1] - lo[1], hi[3] - lo[3]))
+    t_span = clip.t_span
+    if verbose:
+        near = np.mean(np.abs(s) > 0.8 * vN)
+        print(f"{clip.tag}: {n:,} Doppler rows (coh>{R.coh_min}); vNyq {vN:.3f}, targets rms "
+              f"{np.sqrt(np.mean(s.astype(float)**2)):.3f}, {100*near:.1f}% within 20% of vNyq; "
+              f"wrap={R.wrap} cont={R.cont:g} mom={R.mom:g} of={R.of:g}", flush=True)
+
+    # ---- data rows --------------------------------------------------------
+    vrows, vops = doppler_rows(x, s, w, modulus=(m if R.wrap else 0.0))
+    data_sets = [(vrows, vops)]
+    if R.of > 0:
+        brows, bops = bmode_rows(clip, float(clip.times[0]), t_span, float(hi[3]),
+                                 sub=R.bmode_sub, weight=R.bmode_weight)
+        data_sets.append((brows, bops))
+        if verbose:
+            print(f"B-mode rows: {len(brows):,}, weight {R.bmode_weight:g}", flush=True)
+    irows = iops = None
+    if R.wrap:
+        irows, iops = itoh_rows(x, s, m, w, k=R.itoh_k, t_scale_mm=R.itoh_t_mm,
+                                max_frac=R.itoh_max, mass=R.itoh_w, verbose=verbose)
+
+    # ---- physics rows -----------------------------------------------------
+    pops, pid = physics_ops(Lh, R.nu)
+    masses = {"cont": R.cont, "momr": R.mom, "momt": R.mom, "of": R.of}
+    tlo = np.array([0.0, lo[1], lo[2], lo[3]]); thi = np.array([t_span, hi[1], hi[2], hi[3]])
+    _draw = [0]; _itoh = [R.itoh_w0 / R.itoh_w]
+
+    def rows_for(grid):
+        _draw[0] += 1
+        sets = list(data_sets)
+        if irows is not None:
+            ir = irows.copy(); ir["w"] *= np.float32(_itoh[0]); sets.append((ir, iops))
+        if any(v > 0 for v in masses.values()):
+            P = sector_colloc(R.n_colloc, tlo, thi, clip.az.min(), clip.az.max(), 0.01,
+                              float(hi[3]), seed=_draw[0])
+            sets.append((physics_rows(P, pid, masses, n_w), pops))
+        rows, ops = merge_row_sets(*sets)
+        if verbose and (_draw[0] <= 2 or _draw[0] % 5 == 0):
+            print(f"  [rows] draw {_draw[0]}: {len(rows):,} rows"
+                  f"{f', itoh mass {R.itoh_w*_itoh[0]:.3g}x' if irows is not None else ''} "
+                  f"({time.time()-t0:.0f}s)", flush=True)
+        return rows, ops
+
+    def cb(grid, step, opt):
+        f = min(1.0, step / float(R.steps))
+        _itoh[0] = (R.itoh_w0 / R.itoh_w) ** (1.0 - f)
+
+    grids = [tuple(g * (1 << k) if g > 1 else 1 for g in R.base_grid) for k in range(R.n_stages)]
+    if verbose:
+        print(f"physics {[(k, v) for k, v in masses.items() if v > 0]} x total weight "
+              f"{n_w:,.0f} over {R.n_colloc:,} points; grid {grids[-1]}; BPX cold, "
+              f"{R.steps} steps, cg {R.cg_iters}, tau {R.tau:g}"
+              f"{f', Itoh mass {R.itoh_w0:g} -> {R.itoh_w:g}' if R.wrap else ''}", flush=True)
+    if out:
+        os.makedirs(out, exist_ok=True)
+        save_rows(os.path.join(out, "rows.npz"), vrows, vops)
+        with open(os.path.join(out, "recipe.json"), "w") as f_:
+            f_.write(R.to_json())
+    own_ctx = ctx is None
+    ctx = ctx or Context(device_index=int(gpu))
+    res = fit_rows(rows_for, None, lo=lo, hi=hi, base_grid=R.base_grid, n_stages=R.n_stages,
+                   steps=R.steps, cg_iters=R.cg_iters, dispatch=True, bpx=True,
+                   resample_every=R.resample_every, tau=(R.tau if R.wrap else 0.0),
+                   callback=(cb if R.wrap else None), seed=R.seed, ctx=ctx, verbose=verbose)
+    loss = float(res.stage_losses[-1])
+    if verbose:
+        print(f"fit done in {time.time()-t0:.0f}s, loss {loss:.6g}", flush=True)
+    grid = grids[-1]
+    result = dict(coef=res.coef, extents=np.asarray(res.extents), lo=lo, hi=hi,
+                  grid=np.asarray(grid), t_span=t_span, t0=float(clip.times[0]),
+                  taxis="full", T=t_span, frame=1, loss=loss)
+    if out:
+        np.savez(os.path.join(out, "coef.npz"), **result)
+
+    # ---- scores -----------------------------------------------------------
+    axes = Axes(lo, hi, grid, periodic=(True, False, False, False))
+    bases = axes.bases(); ext = tuple(b.primal_extent for b in bases)
+    coef = res.coef.reshape(ext + (5,))
+    af = ApplyForward(ctx, bases, 5)
+    F = af.forward(axes.encode(x), coef)
+    vr, vt = F[:, 0].astype(np.float64), F[:, 1].astype(np.float64)
+    sd = s.astype(np.float64)
+    e = wrap(vr - sd, m); k = np.round((vr - sd) / m)
+    hiw = w > 0.5
+    scores = dict(loss=loss,
+                  resid_wrapped=float(np.sqrt(np.mean(e ** 2))),
+                  resid_wrapped_blood=float(np.sqrt(np.mean(e[hiw] ** 2))),
+                  resid_wrapped_weighted=float(np.sqrt(np.sum(w * e ** 2) / np.sum(w))),
+                  branch_neg=float(np.mean(k == -1)), branch_pos=float(np.mean(k == 1)),
+                  past_vnyq=float(np.mean(np.abs(vr) > vN)), max_vr=float(np.abs(vr).max()),
+                  vt_rms=float(np.sqrt(np.mean(vt ** 2))), vt_max=float(np.abs(vt).max()),
+                  seconds=time.time() - t0)
+    P = sector_colloc(4000, tlo, thi, clip.az.min(), clip.az.max(), 0.01, float(hi[3]), seed=999)
+    iw = [grid[k_] / (hi[k_] - lo[k_]) for k_ in range(4)]
+    J = gather_fields_jet(bases, iw, axes.encode(P), coef.astype(np.float64))
+    cont, momr, momt, of = polar_residuals(J, P, R.nu * Lh)
+    rms = lambda a: float(np.sqrt(np.mean(a ** 2)))   # noqa: E731
+    scores.update(heldout_cont=rms(cont), heldout_momr=rms(momr), heldout_momt=rms(momt),
+                  heldout_of=rms(of), p_max=float(np.abs(J[:, SLOT_VAL, 3]).max()))
+    if verbose:
+        print(f"v_r: wrapped residual rms {scores['resid_wrapped']:.4f} (blood rows w>.5: "
+              f"{scores['resid_wrapped_blood']:.4f}, weighted {scores['resid_wrapped_weighted']:.4f}; "
+              f"targets {np.sqrt(np.mean(sd**2)):.4f}); branches k=-1 {100*scores['branch_neg']:.2f}% "
+              f"/ +1 {100*scores['branch_pos']:.2f}%; rows past vNyq {100*scores['past_vnyq']:.2f}%; "
+              f"max |v_r| {scores['max_vr']:.3f}", flush=True)
+        print(f"v_theta at the rows: rms {scores['vt_rms']:.4f}, max {scores['vt_max']:.4f}", flush=True)
+        print(f"held-out residuals (rms): continuity {scores['heldout_cont']:.2f} 1/s, momentum r "
+              f"{scores['heldout_momr']:.2f} theta {scores['heldout_momt']:.2f} m/s^2, optical flow "
+              f"{scores['heldout_of']:.3f} 1/s; |p| max {scores['p_max']:.3f}", flush=True)
+    if out:
+        with open(os.path.join(out, "scores.json"), "w") as f_:
+            json.dump(scores, f_, indent=1)
+    if own_ctx:
+        ctx.destroy()
+    result["scores"] = scores
+    return result
