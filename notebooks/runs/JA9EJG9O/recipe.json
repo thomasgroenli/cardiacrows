@@ -1,0 +1,31 @@
+{
+ "coh_min": 0.5,
+ "weights": 2,
+ "n_pack": 12,
+ "wrap": true,
+ "tau": 0.1,
+ "itoh_k": 8,
+ "itoh_t_mm": 0.3,
+ "itoh_max": 0.25,
+ "itoh_w0": 50.0,
+ "itoh_w": 1.0,
+ "cont": 0.3,
+ "mom": 0.3,
+ "of": 0.0,
+ "nu": 0.001,
+ "n_colloc": 200000,
+ "resample_every": 5,
+ "bmode_sub": 5,
+ "bmode_weight": 1.0,
+ "base_grid": [
+  9,
+  10,
+  1,
+  11
+ ],
+ "n_stages": 4,
+ "steps": 50,
+ "cg_iters": 12,
+ "t_pad_frames": 4.0,
+ "seed": 0
+}

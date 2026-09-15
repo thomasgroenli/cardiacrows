@@ -21,6 +21,10 @@ def load_fit(fit_dir):
                 frame=int(c["frame"]) if "frame" in c.files else 1)
 
 
+def _as_fit(fit):
+    return load_fit(fit) if isinstance(fit, (str, os.PathLike)) else fit
+
+
 class Evaluator:
     """Forward evaluation of a fit at world points, (n, 5) channels."""
 
@@ -28,6 +32,8 @@ class Evaluator:
         self.fit = fit
         self.own = ctx is None
         self.ctx = ctx or Context(device_index=int(gpu))
+        fit = dict(fit); fit["grid"] = tuple(int(g) for g in fit["grid"])
+        self.fit = fit
         self.axes = Axes(fit["lo"], fit["hi"], fit["grid"], periodic=(True, False, False, False))
         self.bases = self.axes.bases()
         ext = tuple(b.primal_extent for b in self.bases)
@@ -42,11 +48,32 @@ class Evaluator:
             self.ctx.destroy()
 
 
+def fields_on_grid(clip, fit, frames=None, ev=None, gpu=0):
+    """The fit's (v_r, v_theta) on the clip's own (beams, ranges) grid for the
+    given frames (default all): two arrays (n_frames, beams, ranges). `fit` is
+    a fit directory or the dict returned by recipe.fit."""
+    if isinstance(fit, (str, os.PathLike)):
+        fit = load_fit(fit)
+    own = ev is None
+    ev = ev or Evaluator(fit, gpu=gpu)
+    t0 = fit["t0"] if fit.get("t0") is not None else float(clip.times[0])
+    X, Z = clip.positions()
+    frames = range(len(clip.times)) if frames is None else list(frames)
+    vr = np.empty((len(frames),) + X.shape); vt = np.empty_like(vr)
+    for i, f in enumerate(frames):
+        pts = np.stack([np.full(X.size, clip.times[f] - t0), X.ravel(), np.zeros(X.size), Z.ravel()], 1)
+        F = ev(pts)
+        vr[i] = F[:, 0].reshape(X.shape); vt[i] = F[:, 1].reshape(X.shape)
+    if own:
+        ev.close()
+    return vr, vt
+
+
 def model_at_samples(clip, fit_dir, coh_min=0.5, ev=None):
     """(x, s, fi, mask, vr, vt) — the fit's v_r / v_theta at the coherent samples."""
     x, s, fi, mask = clip.samples(coh_min)
     own = ev is None
-    ev = ev or Evaluator(load_fit(fit_dir))
+    ev = ev or Evaluator(_as_fit(fit_dir))
     F = ev(x)
     if own:
         ev.close()

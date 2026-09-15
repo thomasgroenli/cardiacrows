@@ -46,6 +46,25 @@ class Clip:
             clip.ecg = dict(ecg=e["ecg"], t=e["ecg_t"])
         return clip
 
+    @staticmethod
+    def from_dopplerlib(IQ, CF, BM=None, tag="clip"):
+        """Build a Clip in memory from pysound/DopplerLib objects: `IQ` the
+        IQ Data (geometry, times, vNyq), `CF` a DopplerLib after
+        calc_color_flow with scan_convert 'none' (rho1/rho0 in beamspace),
+        `BM` an optional scan-converted B-mode Data. Same content as
+        tools/export_ge.py writes."""
+        geo = IQ.get_geo()
+        clip = Clip(tag, rho1=np.asarray(CF.rho1.data)[:, 0, :, 0, :],
+                    rho0=np.asarray(CF.rho0.data).real[:, 0, :, 0, :],
+                    times=np.asarray(IQ.times, np.float64),
+                    az=np.asarray(geo["az"], np.float64), r=np.asarray(geo["r"], np.float64),
+                    vNyq=float(IQ.params["vNyq"]))
+        if BM is not None:
+            gb = BM.get_geo()
+            clip.bmode = dict(img=np.asarray(BM.data)[:, 0, :, 0, :], times=np.asarray(BM.times),
+                              x=np.asarray(gb["X"])[:, 0, 0], z=np.asarray(gb["Z"])[0, 0, :])
+        return clip
+
     # ------------------------------------------------------------ derived --
     @property
     def modulus(self):
