@@ -54,7 +54,10 @@ class Recipe:
     # solve
     base_grid: tuple = (9, 10, 1, 11)
     n_stages: int = 4
-    steps: int = 50
+    steps: int = 50               # step budget
+    stop_rel: float = 0.0         # > 0: stop when mean(pred/L) over stop_window steps <= this (vkjet)
+    stop_window: int = 5
+    snapshots: tuple = ()         # steps at which to write coef_step<k>.npz (for convergence studies)
     cg_iters: int = 12
     t_pad_frames: float = 4.0
     seed: int = 0
@@ -131,9 +134,17 @@ def fit(clip, recipe: Recipe = None, out=None, gpu=0, ctx=None, verbose=True):
                   f"({time.time()-t0:.0f}s)", flush=True)
         return rows, ops
 
+    snaps = set(int(v) for v in R.snapshots)
+    dynamic = R.redraw or (R.wrap and R.itoh_w0 != R.itoh_w)
+
     def cb(grid, step, opt):
-        f = min(1.0, step / float(R.steps))
-        _itoh[0] = (R.itoh_w0 / R.itoh_w) ** (1.0 - f)
+        if dynamic and R.wrap:
+            f = min(1.0, step / float(R.steps))
+            _itoh[0] = (R.itoh_w0 / R.itoh_w) ** (1.0 - f)
+        if step in snaps and out:
+            np.savez(os.path.join(out, f"coef_step{step}.npz"), coef=opt.get_coef(),
+                     lo=lo, hi=hi, grid=np.asarray(grids[-1]), t0=float(clip.times[0]), frame=1,
+                     loss=float(opt.last_loss if opt.last_loss is not None else np.nan))
 
     grids = [tuple(g * (1 << k) if g > 1 else 1 for g in R.base_grid) for k in range(R.n_stages)]
     if verbose:
@@ -164,8 +175,8 @@ def fit(clip, recipe: Recipe = None, out=None, gpu=0, ctx=None, verbose=True):
                    steps=R.steps, cg_iters=R.cg_iters, dispatch=True, bpx=True,
                    resample_every=(R.resample_every if dynamic else 0),
                    tau=(R.tau if R.wrap else 0.0),
-                   callback=(cb if dynamic and R.wrap else None), seed=R.seed, ctx=ctx,
-                   verbose=verbose)
+                   callback=(cb if (dynamic and R.wrap) or snaps else None), seed=R.seed,
+                   stop_rel=R.stop_rel, stop_window=R.stop_window, ctx=ctx, verbose=verbose)
     loss = float(res.stage_losses[-1])
     if verbose:
         print(f"fit done in {time.time()-t0:.0f}s, loss {loss:.6g}", flush=True)
@@ -186,7 +197,8 @@ def fit(clip, recipe: Recipe = None, out=None, gpu=0, ctx=None, verbose=True):
     sd = s.astype(np.float64)
     e = wrap(vr - sd, m); k = np.round((vr - sd) / m)
     hiw = w > 0.5
-    scores = dict(loss=loss,
+    scores = dict(loss=loss, steps_used=int(res.diagnostics.get("steps_used", R.steps)),
+                  floor=res.diagnostics.get("floor"),
                   resid_wrapped=float(np.sqrt(np.mean(e ** 2))),
                   resid_wrapped_blood=float(np.sqrt(np.mean(e[hiw] ** 2))),
                   resid_wrapped_weighted=float(np.sqrt(np.sum(w * e ** 2) / np.sum(w))),
@@ -214,6 +226,10 @@ def fit(clip, recipe: Recipe = None, out=None, gpu=0, ctx=None, verbose=True):
     if out:
         with open(os.path.join(out, "scores.json"), "w") as f_:
             json.dump(scores, f_, indent=1)
+        with open(os.path.join(out, "trace.json"), "w") as f_:
+            json.dump(dict(pred_rel=[None if not np.isfinite(v) else float(v)
+                                     for v in res.diagnostics.get("pred_rel", [])],
+                           stage_losses=[float(v) for v in res.stage_losses]), f_)
     if own_ctx:
         ctx.destroy()
     result["scores"] = scores
