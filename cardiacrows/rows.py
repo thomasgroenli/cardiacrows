@@ -28,7 +28,8 @@ def doppler_rows(x, s, w, modulus=0.0):
     return rows, ops
 
 
-def itoh_rows(x, s, m, w, k=8, t_scale_mm=0.3, max_frac=0.25, mass=1.0, verbose=True):
+def itoh_rows(x, s, m, w, k=8, t_scale_mm=0.3, max_frac=0.25, mass=1.0, zone=0.0,
+              w_min=0.0, verbose=True):
     """Unwrapping as rows: the Itoh condition on neighbour pairs,
 
         grad(v_r) . (x_j - x_i) = wrap(s_j - s_i)      (modulus 0)
@@ -42,7 +43,16 @@ def itoh_rows(x, s, m, w, k=8, t_scale_mm=0.3, max_frac=0.25, mass=1.0, verbose=
     adjacent frame, ~25% of pairs at 0.3 mm/frame, k=8) vote at every sample
     at the onset of aliasing — a VOLUME vote. Pairs whose wrapped difference
     exceeds max_frac * m are dropped as Itoh violations. Pair weight
-    min(w_i, w_j), total mass = `mass` x total Doppler weight."""
+    min(w_i, w_j), total mass = `mass` x total Doppler weight.
+
+    REDUNDANT pairs: a pair adds exactly one thing beyond its two endpoints'
+    Doppler rows — the branch relation k_j - k_i. Where no branch change is
+    possible it restates smoothness. `zone` (fraction of vNyq) keeps a pair
+    only if max(|s_i|, |s_j|) > zone * vNyq: every crossing pair and every pair
+    inside a potentially aliased region survive, the interior of unaliased
+    flow does not. `w_min` (fraction of the median weight) drops pairs whose
+    smaller endpoint weight is below it: the clutter residual sits in the
+    near-vNyq zone but carries ~2% of the weight per row."""
     from scipy.spatial import cKDTree
     x = np.asarray(x, np.float64); s = np.asarray(s, np.float64); w = np.asarray(w, np.float64)
     n = len(x)
@@ -55,12 +65,18 @@ def itoh_rows(x, s, m, w, k=8, t_scale_mm=0.3, max_frac=0.25, mass=1.0, verbose=
     i, j = pair // n, pair % n
     dy = wrap(s[j] - s[i], m)
     keep = np.abs(dy) < max_frac * m
+    n_viol = int((~keep).sum())
+    if zone > 0:
+        keep &= np.maximum(np.abs(s[i]), np.abs(s[j])) > zone * 0.5 * m
+    if w_min > 0:
+        keep &= np.minimum(w[i], w[j]) > w_min * float(np.median(w))
     if verbose:
         dist = np.hypot(x[j, 1] - x[i, 1], x[j, 3] - x[i, 3])
         print(f"Itoh pairs: {len(i):,} unique from k={k} ({100*(x[i,0]==x[j,0]).mean():.1f}% "
-              f"same-frame, median spacing {1e3*np.median(dist):.2f} mm); kept "
-              f"{int(keep.sum()):,} with |wrap(ds)| < {max_frac:g} m ({100*keep.mean():.1f}%)",
-              flush=True)
+              f"same-frame, median spacing {1e3*np.median(dist):.2f} mm); {n_viol:,} Itoh "
+              f"violations dropped; kept {int(keep.sum()):,} ({100*keep.mean():.1f}%)"
+              + (f" with zone {zone:g} vNyq" if zone > 0 else "")
+              + (f", w_min {w_min:g} x median" if w_min > 0 else ""), flush=True)
     i, j, dy = i[keep], j[keep], dy[keep]
     delta = x[j] - x[i]
     pay = np.zeros((len(i), 8), np.float32)

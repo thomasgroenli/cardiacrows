@@ -33,6 +33,8 @@ class Recipe:
     itoh_max: float = 0.25        # pair filter, fraction of m
     itoh_w0: float = 50.0         # mass at step 0 (x Doppler mass) ...
     itoh_w: float = 1.0           # ... decaying geometrically to this at the last step
+    itoh_zone: float = 0.5        # keep pairs only where max(|s_i|,|s_j|) > zone * vNyq (0 = all)
+    itoh_wmin: float = 0.1        # drop pairs with min(w_i, w_j) < wmin * median weight (0 = none)
     # physics rows (mass x total Doppler weight, over n_colloc points per draw)
     cont: float = 0.3
     mom: float = 0.3
@@ -91,7 +93,8 @@ def fit(clip, recipe: Recipe = None, out=None, gpu=0, ctx=None, verbose=True):
     irows = iops = None
     if R.wrap:
         irows, iops = itoh_rows(x, s, m, w, k=R.itoh_k, t_scale_mm=R.itoh_t_mm,
-                                max_frac=R.itoh_max, mass=R.itoh_w, verbose=verbose)
+                                max_frac=R.itoh_max, mass=R.itoh_w, zone=R.itoh_zone,
+                                w_min=R.itoh_wmin, verbose=verbose)
 
     # ---- physics rows -----------------------------------------------------
     pops, pid = physics_ops(Lh, R.nu)
