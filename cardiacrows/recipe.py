@@ -41,7 +41,9 @@ class Recipe:
     of: float = 0.0
     nu: float = 1e-3              # effective viscosity nu * Lh (flow5 convention)
     n_colloc: int = 200_000
-    resample_every: int = 5
+    colloc_fuzz: float = 0.5      # cell-unit jitter of the physics rows in the kernel (0 = none)
+    redraw: bool = False          # redraw the collocation set at every resample (the pre-fuzz way)
+    resample_every: int = 5       # steps between re-authoring (the Itoh mass schedule rides on it)
     # image rows (only with of > 0)
     bmode_sub: int = 5
     bmode_weight: float = 1.0
@@ -101,16 +103,23 @@ def fit(clip, recipe: Recipe = None, out=None, gpu=0, ctx=None, verbose=True):
     masses = {"cont": R.cont, "momr": R.mom, "momt": R.mom, "of": R.of}
     tlo = np.array([0.0, lo[1], lo[2], lo[3]]); thi = np.array([t_span, hi[1], hi[2], hi[3]])
     _draw = [0]; _itoh = [R.itoh_w0 / R.itoh_w]
+    any_phys = any(v > 0 for v in masses.values())
+    _prows = [None]
+
+    def phys(seed):
+        P = sector_colloc(R.n_colloc, tlo, thi, clip.az.min(), clip.az.max(), 0.01,
+                          float(hi[3]), seed=seed)
+        return physics_rows(P, pid, masses, n_w, fuzz=R.colloc_fuzz)
 
     def rows_for(grid):
         _draw[0] += 1
         sets = list(data_sets)
         if irows is not None:
             ir = irows.copy(); ir["w"] *= np.float32(_itoh[0]); sets.append((ir, iops))
-        if any(v > 0 for v in masses.values()):
-            P = sector_colloc(R.n_colloc, tlo, thi, clip.az.min(), clip.az.max(), 0.01,
-                              float(hi[3]), seed=_draw[0])
-            sets.append((physics_rows(P, pid, masses, n_w), pops))
+        if any_phys:
+            if R.redraw or _prows[0] is None:
+                _prows[0] = phys(_draw[0] if R.redraw else R.seed + 1)
+            sets.append((_prows[0], pops))
         rows, ops = merge_row_sets(*sets)
         if verbose and (_draw[0] <= 2 or _draw[0] % 5 == 0):
             print(f"  [rows] draw {_draw[0]}: {len(rows):,} rows"
@@ -125,7 +134,9 @@ def fit(clip, recipe: Recipe = None, out=None, gpu=0, ctx=None, verbose=True):
     grids = [tuple(g * (1 << k) if g > 1 else 1 for g in R.base_grid) for k in range(R.n_stages)]
     if verbose:
         print(f"physics {[(k, v) for k, v in masses.items() if v > 0]} x total weight "
-              f"{n_w:,.0f} over {R.n_colloc:,} points; grid {grids[-1]}; BPX cold, "
+              f"{n_w:,.0f} over {R.n_colloc:,} points"
+              f"{f', fuzz {R.colloc_fuzz:g} cells' if R.colloc_fuzz > 0 else ''}"
+              f"{', redrawn' if R.redraw else ', fixed'}; grid {grids[-1]}; BPX cold, "
               f"{R.steps} steps, cg {R.cg_iters}, tau {R.tau:g}"
               f"{f', Itoh mass {R.itoh_w0:g} -> {R.itoh_w:g}' if R.wrap else ''}", flush=True)
     if out:
