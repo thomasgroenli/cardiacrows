@@ -18,14 +18,14 @@ def main():
     clip = Clip.load(a.clip); frames = [int(v) for v in a.frames.split(",")]
     rp = os.path.join(a.fit, "recipe.json")
     R = Recipe(**json.load(open(rp))) if os.path.exists(rp) else Recipe()
-    for f, st in branch_stats(clip, a.fit, frames, R.coh_min).items():
+    for f, st in branch_stats(clip, a.fit, frames, R.coh_min, period=R.period).items():
         print(f"f{f}: n {st['n']:,}; raw |s|>.8vN {100*st['raw_near']:.1f}%; model k=-1 {100*st['k_neg']:.1f}% "
               f"k=+1 {100*st['k_pos']:.1f}%; wrapped resid {st['resid']:.3f}; max |v_r| {st['max_vr']:.2f}")
-    print("wrote", branch_panel(clip, a.fit, frames, coh_min=R.coh_min))
-    x, s, fi, mask = clip.samples(R.coh_min)
+    print("wrote", branch_panel(clip, a.fit, frames, coh_min=R.coh_min, period=R.period))
+    x, s, fi, mask = clip.samples(R.coh_min, period=R.period)
     w, _ = clip.phase_weights(mask, R.n_pack, mixture=(R.weights >= 2), verbose=False) if R.weights else (None, None)
     if w is not None:
-        print({k: (round(v, 4) if isinstance(v, float) else v) for k, v in residual_split(clip, a.fit, w, R.coh_min).items()})
+        print({k: (round(v, 4) if isinstance(v, float) else v) for k, v in residual_split(clip, a.fit, w, R.coh_min, period=R.period).items()})
 
 
 if __name__ == "__main__":

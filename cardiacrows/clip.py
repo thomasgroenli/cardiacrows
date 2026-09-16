@@ -92,22 +92,28 @@ class Clip:
         A, R = np.meshgrid(self.az, self.r, indexing="ij")
         return R * np.sin(A), R * np.cos(A)
 
-    def samples(self, coh_min=0.5):
+    def samples(self, coh_min=0.5, period=0.0):
         """Coherent samples as rows-to-be: x (n,4) = (t - t0, X, 0, Z), the
-        Doppler target s = v_r (away +), the frame index, and the mask."""
+        Doppler target s = v_r (away +), the frame index, and the mask.
+        period > 0 folds time modulo the period (a periodic phantom, or a
+        clip registered to the cardiac phase): every cycle's samples land in
+        one period and the periodic time axis wraps without padding."""
         mask = self.coherence > coh_min
         fi, ai, ri = np.nonzero(mask)
         X = self.r[ri] * np.sin(self.az[ai]); Z = self.r[ri] * np.cos(self.az[ai])
-        x = np.stack([self.times[fi] - self.times[0], X, np.zeros(len(fi)), Z], 1)
+        t = self.times[fi] - self.times[0]
+        if period > 0:
+            t = np.mod(t, period)
+        x = np.stack([t, X, np.zeros(len(fi)), Z], 1)
         s = -self.v_toward[mask]
         return x.astype(np.float32), s.astype(np.float32), fi, mask
 
-    def box(self, t_pad_frames=4.0):
+    def box(self, t_pad_frames=4.0, period=0.0):
         """Fit box (lo, hi): the sector's bounding box in x/z, a thin singleton
         y, and the clip's time span padded so the periodic time axis wraps
-        outside the data."""
+        outside the data — or exactly one period when `period` > 0."""
         X, Z = self.positions()
-        t_hi = self.t_span + t_pad_frames * self.dt
+        t_hi = float(period) if period > 0 else self.t_span + t_pad_frames * self.dt
         lo = np.array([0.0, X.min(), -5e-3, 0.0])
         hi = np.array([t_hi, X.max(), 5e-3, self.r.max()])
         return lo, hi
@@ -147,7 +153,7 @@ class Clip:
             hi_c = int(np.argmax(mu)); lo_c = 1 - hi_c    # blood = the high-SNR component
             p_blood = g[:, hi_c]
             w = w * p_blood
-            info.update(mix_mu=mu, mix_sigma=sg, mix_share=pi)
+            info.update(mix_mu=mu, mix_sigma=sg, mix_share=pi, p_blood=p_blood)
             if verbose:
                 print(f"weights: mixture on SNR dB — residual N({mu[lo_c]:.1f}, {sg[lo_c]:.1f}) share "
                       f"{pi[lo_c]:.2f}; blood N({mu[hi_c]:.1f}, {sg[hi_c]:.1f}) share {pi[hi_c]:.2f}",

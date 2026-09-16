@@ -152,7 +152,7 @@ def physics_rows(P, ids, masses, total_weight, fuzz=0.0):
     return np.concatenate(parts) if parts else None
 
 
-def bmode_rows(clip, t0, t_span, r_max, sub=5, weight=1.0, r_min=0.008):
+def bmode_rows(clip, t0, t_span, r_max, sub=5, weight=1.0, r_min=0.008, period=0.0):
     """The B-mode as data rows on the image channel: I(x, t) = intensity/255 at
     every `sub`-th pixel inside the sector, weight `weight`."""
     bm = clip.bmode
@@ -174,3 +174,73 @@ def bmode_rows(clip, t0, t_span, r_max, sub=5, weight=1.0, r_min=0.008):
     rows = make_rows(x, np.full(len(x), did, np.int32), np.full(len(x), weight, np.float32),
                      wi.astype(np.float32), c)
     return rows, ops
+
+
+def tissue_rows(x, w_tissue):
+    """STATIC-TISSUE rows: a coherent sample the power mixture calls not-blood
+    is, in a phantom with a rigid static wall, tissue at rest — two data rows
+    per sample, v_r = 0 and v_theta = 0, weight w_tissue (e.g. mass x
+    (1 - p_blood)). The wall is then observed by the Doppler power itself, no
+    segmentation: continuity turns it into no-penetration for the lumen and
+    the lateral flow gets its closed cavity. In vivo the tissue MOVES, so
+    this row is wrong there (the B-mode optical flow is the moving analogue)."""
+    n = len(x)
+    ops, did = data_operator(None)
+    x = np.asarray(x, np.float32); w_tissue = np.asarray(w_tissue, np.float32)
+    parts = []
+    for ch in (CH_VR, 1):
+        c = np.zeros((n, 5), np.float32); c[:, ch] = 1.0
+        parts.append(make_rows(x, np.full(n, did, np.int32), w_tissue, np.zeros(n, np.float32), c))
+    return np.concatenate(parts), ops
+
+
+def itoh_rows_grid(x, s, m, w, idx, max_frac=0.25, mass=1.0, w_min=0.0, temporal=True,
+                   period=0.0, verbose=True):
+    """Itoh pair rows on the ACQUISITION GRID: each coherent sample pairs with
+    its +1 neighbour along beam, along range and (temporal=True) along frame
+    when that neighbour is coherent too — three pairs per sample, the pair
+    graph connected in every direction by construction. kNN in metres is
+    anisotropic on a sector (range spacing 0.25 mm, beam spacing 0.4 mm at
+    8 cm, frames scaled to 0.3 mm) and can leave beams unconnected laterally,
+    which shows up as beam-aligned branch seams. `idx` = (frame, beam, range)
+    integer indices of the samples, aligned with x and s."""
+    fi, ai, ri = (np.asarray(v, np.int64) for v in idx)
+    n = len(x)
+    nf, na, nr = fi.max() + 2, ai.max() + 2, ri.max() + 2
+    key = (fi * na + ai) * nr + ri
+    order = np.argsort(key); ks = key[order]
+    pairs = []
+    for df, da, dr in ((0, 1, 0), (0, 0, 1)) + (((1, 0, 0),) if temporal else ()):
+        k2 = ((fi + df) * na + (ai + da)) * nr + (ri + dr)
+        pos = np.searchsorted(ks, k2)
+        ok = (pos < n)
+        ok[ok] &= ks[pos[ok]] == k2[ok]
+        pairs.append(np.stack([np.flatnonzero(ok), order[pos[ok]]], 1))
+    ij = np.concatenate(pairs); i, j = ij[:, 0], ij[:, 1]
+    x = np.asarray(x, np.float64); s = np.asarray(s, np.float64); w = np.asarray(w, np.float64)
+    dy = wrap(s[j] - s[i], m)
+    keep = np.abs(dy) < max_frac * m
+    n_viol = int((~keep).sum())
+    if w_min > 0:
+        keep &= np.minimum(w[i], w[j]) > w_min * float(np.median(w))
+    if verbose:
+        print(f"Itoh pairs (grid): {len(i):,} = beam {len(pairs[0]):,} + range {len(pairs[1]):,}"
+              + (f" + frame {len(pairs[2]):,}" if temporal else "")
+              + f"; {n_viol:,} Itoh violations dropped; kept {int(keep.sum()):,} ({100*keep.mean():.1f}%)"
+              + (f", w_min {w_min:g} x median" if w_min > 0 else ""), flush=True)
+    i, j, dy = i[keep], j[keep], dy[keep]
+    delta = x[j] - x[i]
+    if period > 0:                        # folded time: the +1 frame may sit across the seam
+        delta[:, 0] = wrap(delta[:, 0], period)
+    pay = np.zeros((len(i), 8), np.float32)
+    pay[:, 0] = delta[:, 0]; pay[:, 1] = delta[:, 1]; pay[:, 2] = delta[:, 3]
+    ops = OperatorTable()
+    op = ops.add_op("itoh-vr", lin=[(SLOT_DT, CH_VR, 1.0, 0), (SLOT_DX, CH_VR, 1.0, 1),
+                                    (SLOT_DZ, CH_VR, 1.0, 2)])
+    wp = np.minimum(w[i], w[j])
+    wp *= mass * float(w.sum()) / float(wp.sum())
+    xm = x[i] + 0.5 * delta
+    if period > 0:
+        xm[:, 0] = np.mod(xm[:, 0], period)
+    return make_rows(xm.astype(np.float32), np.full(len(i), op, np.int32), wp.astype(np.float32),
+                     dy.astype(np.float32), pay), ops

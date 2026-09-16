@@ -18,7 +18,8 @@ import numpy as np
 from ._solver import (Context, Axes, ApplyForward, gather_fields_jet, fit_rows,
                       merge_row_sets, save_rows, load_rows, rows_hash, SLOT_VAL)
 from .frame import sector_colloc, polar_residuals
-from .rows import doppler_rows, itoh_rows, physics_ops, physics_rows, bmode_rows, wrap
+from .rows import (doppler_rows, itoh_rows, itoh_rows_grid, physics_ops, physics_rows, bmode_rows,
+                   tissue_rows, wrap)
 
 
 @dataclass
@@ -30,6 +31,7 @@ class Recipe:
     wrap: bool = True             # raw wrapped readings + modulus (unwrapping in the solve)
     tau: float = 0.10             # wrapped-Gaussian temperature, sigma = tau * m (constant)
     # Itoh pair rows
+    itoh_graph: str = "knn"       # "knn": k nearest in (t, x, z); "grid": beam/range/frame neighbours
     itoh_k: int = 8
     itoh_t_mm: float = 0.3        # mm per frame in the neighbour metric (cross-frame pairs)
     itoh_max: float = 0.25        # pair filter, fraction of m
@@ -48,6 +50,7 @@ class Recipe:
     redraw: bool = False          # redraw the collocation set at every resample (the pre-fuzz way)
     resample_every: int = 0       # steps between re-authoring (0 = one static row system);
                                   # needed only by redraw=True or a mass schedule
+    tissue: float = 0.0           # > 0: STATIC-tissue rows (v = 0) at not-blood samples, weight tissue x (1 - p_blood)
     # image rows (only with of > 0)
     bmode_sub: int = 5
     bmode_weight: float = 1.0
@@ -60,6 +63,7 @@ class Recipe:
     snapshots: tuple = ()         # steps at which to write coef_step<k>.npz (for convergence studies)
     cg_iters: int = 12
     t_pad_frames: float = 4.0
+    period: float = 0.0           # > 0: fold time modulo this period (periodic phantom / phase-registered)
     seed: int = 0
 
     def to_json(self):
@@ -73,7 +77,8 @@ def fit(clip, recipe: Recipe = None, out=None, gpu=0, ctx=None, verbose=True):
     R = recipe or Recipe()
     t0 = time.time()
     m = clip.modulus; vN = clip.vNyq
-    x, s, fi, mask = clip.samples(R.coh_min)
+    x, s, fi, mask = clip.samples(R.coh_min, period=R.period)
+    _, ai_, ri_ = np.nonzero(mask)
     n = len(x)
     if R.weights:
         w, winfo = clip.phase_weights(mask, n_pack=R.n_pack, mixture=(R.weights >= 2),
@@ -81,9 +86,9 @@ def fit(clip, recipe: Recipe = None, out=None, gpu=0, ctx=None, verbose=True):
     else:
         w, winfo = np.ones(n, np.float32), {}
     n_w = float(w.sum())
-    lo, hi = clip.box(R.t_pad_frames)
+    lo, hi = clip.box(R.t_pad_frames, period=R.period)
     Lh = float(max(hi[1] - lo[1], hi[3] - lo[3]))
-    t_span = clip.t_span
+    t_span = float(R.period) if R.period > 0 else clip.t_span
     if verbose:
         near = np.mean(np.abs(s) > 0.8 * vN)
         print(f"{clip.tag}: {n:,} Doppler rows (coh>{R.coh_min}); vNyq {vN:.3f}, targets rms "
@@ -95,12 +100,24 @@ def fit(clip, recipe: Recipe = None, out=None, gpu=0, ctx=None, verbose=True):
     data_sets = [(vrows, vops)]
     if R.of > 0:
         brows, bops = bmode_rows(clip, float(clip.times[0]), t_span, float(hi[3]),
-                                 sub=R.bmode_sub, weight=R.bmode_weight)
+                                 sub=R.bmode_sub, weight=R.bmode_weight, period=R.period)
         data_sets.append((brows, bops))
         if verbose:
             print(f"B-mode rows: {len(brows):,}, weight {R.bmode_weight:g}", flush=True)
+    if R.tissue > 0:
+        assert R.weights >= 2, "tissue rows need the blood/residual mixture (weights=2)"
+        pb = winfo["p_blood"]; sel = pb < 0.5
+        trows, tops = tissue_rows(x[sel], R.tissue * (1.0 - pb[sel]))
+        data_sets.append((trows, tops))
+        if verbose:
+            print(f"tissue rows: {int(sel.sum()):,} samples x 2 channels, mass {R.tissue:g} x (1 - p_blood) "
+                  f"(total weight {float(trows['w'].sum()):,.0f})", flush=True)
     irows = iops = None
-    if R.wrap:
+    if R.wrap and R.itoh_graph == "grid":
+        irows, iops = itoh_rows_grid(x, s, m, w, (fi, ai_, ri_), max_frac=R.itoh_max,
+                                     mass=R.itoh_w, w_min=R.itoh_wmin, period=R.period,
+                                     verbose=verbose)
+    elif R.wrap:
         irows, iops = itoh_rows(x, s, m, w, k=R.itoh_k, t_scale_mm=R.itoh_t_mm,
                                 max_frac=R.itoh_max, mass=R.itoh_w, zone=R.itoh_zone,
                                 w_min=R.itoh_wmin, verbose=verbose)

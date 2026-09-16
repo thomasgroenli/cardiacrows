@@ -69,9 +69,9 @@ def fields_on_grid(clip, fit, frames=None, ev=None, gpu=0):
     return vr, vt
 
 
-def model_at_samples(clip, fit_dir, coh_min=0.5, ev=None):
+def model_at_samples(clip, fit_dir, coh_min=0.5, ev=None, period=0.0):
     """(x, s, fi, mask, vr, vt) — the fit's v_r / v_theta at the coherent samples."""
-    x, s, fi, mask = clip.samples(coh_min)
+    x, s, fi, mask = clip.samples(coh_min, period=period)
     own = ev is None
     ev = ev or Evaluator(_as_fit(fit_dir))
     F = ev(x)
@@ -80,9 +80,9 @@ def model_at_samples(clip, fit_dir, coh_min=0.5, ev=None):
     return x, s, fi, mask, F[:, 0].astype(np.float64), F[:, 1].astype(np.float64)
 
 
-def branch_stats(clip, fit_dir, frames, coh_min=0.5, ev=None):
+def branch_stats(clip, fit_dir, frames, coh_min=0.5, ev=None, period=0.0):
     """Per frame: raw near-vNyq fraction, model branch fractions, wrapped residual."""
-    x, s, fi, mask, vr, vt = model_at_samples(clip, fit_dir, coh_min, ev)
+    x, s, fi, mask, vr, vt = model_at_samples(clip, fit_dir, coh_min, ev, period)
     m = clip.modulus
     e = vr - s; k = np.round(e / m); ew = wrap(e, m)
     out = {}
@@ -94,12 +94,12 @@ def branch_stats(clip, fit_dir, frames, coh_min=0.5, ev=None):
     return out
 
 
-def branch_panel(clip, fit_dir, frames, out_png=None, coh_min=0.5, ev=None):
+def branch_panel(clip, fit_dir, frames, out_png=None, coh_min=0.5, ev=None, period=0.0):
     """Raw (wrapped) / model v_r / model wrapped back, one column per frame."""
     import matplotlib
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
-    x, s, fi, mask, vr, vt = model_at_samples(clip, fit_dir, coh_min, ev)
+    x, s, fi, mask, vr, vt = model_at_samples(clip, fit_dir, coh_min, ev, period)
     m = clip.modulus; vN = clip.vNyq
     X, Z = clip.positions()
     fig, ax = plt.subplots(3, len(frames), figsize=(4.2 * len(frames), 11), dpi=100, squeeze=False)
@@ -124,10 +124,10 @@ def branch_panel(clip, fit_dir, frames, out_png=None, coh_min=0.5, ev=None):
     return out_png
 
 
-def residual_split(clip, fit_dir, weights, coh_min=0.5, ev=None):
+def residual_split(clip, fit_dir, weights, coh_min=0.5, ev=None, period=0.0):
     """Wrapped residual on high-weight (blood) vs low-weight rows, and the
     model speed on the low-weight rows in the quietest frames (spurious flow)."""
-    x, s, fi, mask, vr, vt = model_at_samples(clip, fit_dir, coh_min, ev)
+    x, s, fi, mask, vr, vt = model_at_samples(clip, fit_dir, coh_min, ev, period)
     m = clip.modulus
     e = wrap(vr - s, m); hi = weights > 0.5; low = ~hi
     nf = len(clip.times)
