@@ -38,7 +38,8 @@ class Recipe:
     itoh_w: float = 20.0          # Itoh mass (x total Doppler weight), CONSTANT: the file is the experiment
     itoh_w0: float = 20.0         # != itoh_w re-authors a geometric mass schedule w0 -> w over the steps
                                   # (a homotopy hidden in the row stream — kept only for comparison)
-    itoh_zone: float = 0.5        # keep pairs only where max(|s_i|,|s_j|) > zone * vNyq (0 = all)
+    itoh_zone: float = 0.0        # keep pairs only where max(|s_i|,|s_j|) > zone * vNyq (0 = all). RETRACTED as a
+                                  # default: a reading of .2 vNyq can be any |v| in (vNyq, 3 vNyq)
     itoh_wmin: float = 0.1        # drop pairs with min(w_i, w_j) < wmin * median weight (0 = none)
     # physics rows (mass x total Doppler weight, over n_colloc points per draw)
     cont: float = 0.3
