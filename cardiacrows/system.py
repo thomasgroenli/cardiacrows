@@ -28,8 +28,9 @@ from .clip import Clip
 from .frame import sector_colloc, to_cartesian, polar_residuals
 from .rows import (doppler_rows, itoh_rows, itoh_rows_grid, physics_ops, physics_rows,
                    bmode_rows, tissue_rows, wrap)
+from .wall import Wall, wall_image_rows, no_penetration_rows, no_slip_rows, noslip_irls_weights
 
-__all__ = ["CardiacField", "CardiacSystem", "CardiacResult", "Solve"]
+__all__ = ["CardiacField", "CardiacSystem", "CardiacResult", "Solve", "Wall"]
 
 
 class CardiacField(Field):
@@ -180,6 +181,68 @@ class TissueFamily:
         return f"mass={self.mass:g} x (1 - p_blood)"
 
 
+class WallImageFamily:
+    """The wall as a FIELD: indicator rows on channel I (1 on the wall points,
+    0 beyond `reach` for the skeleton form), sampled over the sector. Couples
+    to the flow only through optical-flow rows (add_optical_flow with the
+    B-mode off, or add_wall_flow)."""
+
+    def __init__(self, wall: Wall, form="skeleton", reach=2e-3, weight=1.0, n_samples=200_000, seed=3,
+                 name="wall-image"):
+        self.wall = wall; self.form = form; self.reach = reach; self.weight = weight
+        self.n_samples = n_samples; self.seed = seed; self.name = name
+
+    def build(self, system):
+        f = system.field
+        az0, az1, r_min, r_max = f.sector
+        P = sector_colloc(self.n_samples, np.array([0.0, f.lo[1], f.lo[2], f.lo[3]]),
+                          np.array([f.t_span, f.hi[1], f.hi[2], f.hi[3]]), az0, az1, r_min, r_max, seed=self.seed)
+        return wall_image_rows(self.wall, P, self.reach, form=self.form, weight=self.weight)
+
+    def describe(self):
+        return f"{self.form}, reach {self.reach * 1e3:g} mm, weight {self.weight:g}, {len(self.wall.x):,} wall points"
+
+
+class WallFlowFamily(_PhysicsFamily):
+    """Optical-flow rows alone (I_t + u . grad I = 0): the coupling of a wall
+    image to the flow, without B-mode rows."""
+    key = "wall-flow"; keys = ("of",)
+
+
+class NoPenetrationFamily:
+    """n . u = v_n at the wall points, mass x the reference weight."""
+
+    def __init__(self, wall: Wall, mass=1.0, name="no-penetration"):
+        self.wall = wall; self.mass = mass; self.name = name
+
+    def build(self, system):
+        n = int(self.wall.valid.sum())
+        return no_penetration_rows(self.wall, self.mass * system.reference_weight / n)
+
+    def describe(self):
+        return f"mass={self.mass:g} x Doppler weight over {int(self.wall.valid.sum()):,} wall points"
+
+
+class NoSlipFamily:
+    """t . u = 0 at the wall points, mass x the reference weight, optionally
+    IRLS-weighted per record by an own-fit tangential speed (`u_t`)."""
+
+    def __init__(self, wall: Wall, mass=1.0, u_t=None, name="no-slip"):
+        self.wall = wall; self.mass = mass; self.u_t = u_t; self.name = name
+
+    def build(self, system):
+        n = int(self.wall.valid.sum())
+        w = np.full(n, self.mass * system.reference_weight / n, np.float32)
+        if self.u_t is not None:
+            k = noslip_irls_weights(np.asarray(self.u_t)[self.wall.valid])
+            w = w * k / k.mean()
+        return no_slip_rows(self.wall, w)
+
+    def describe(self):
+        return (f"mass={self.mass:g} x Doppler weight over {int(self.wall.valid.sum()):,} wall points"
+                + (", IRLS from an own fit" if self.u_t is not None else ", uniform"))
+
+
 # ------------------------------------------------------------------ system --
 class CardiacSystem(RowSystem):
     def add_doppler(self, clip, **kw):
@@ -199,6 +262,24 @@ class CardiacSystem(RowSystem):
 
     def add_tissue(self, clip, mass=10.0, **kw):
         return self.add(TissueFamily(clip, mass, **kw))
+
+    def add_wall_image(self, wall, form="skeleton", **kw):
+        return self.add(WallImageFamily(wall, form, **kw))
+
+    def add_wall_flow(self, mass=0.15, **kw):
+        return self.add(WallFlowFamily(mass, **kw))
+
+    def add_no_penetration(self, wall, mass=1.0, **kw):
+        return self.add(NoPenetrationFamily(wall, mass, **kw))
+
+    def add_no_slip(self, wall, mass=1.0, u_t=None, **kw):
+        return self.add(NoSlipFamily(wall, mass, u_t, **kw))
+
+    def wall_tangential(self, result, wall):
+        """A fit's tangential speed t . u at the wall points (for no-slip IRLS)."""
+        F = result(wall.x)
+        tr, tt = wall.frame_components(wall.tangents)
+        return F[:, 0] * tr + F[:, 1] * tt
 
     @property
     def doppler(self):

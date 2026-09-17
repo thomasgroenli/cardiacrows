@@ -46,7 +46,10 @@ python scripts/video.py data/JA9EJG9O runs/JA9EJG9O --stills 15,21         # vec
   posterior that the sample is blood at all (a two-Gaussian mixture on SNR, fitted on the clip).
   A low-power measurement does not carry the significance of a high-power one.
 - **The wall is a field.** The B-mode enters as data rows on an image channel and couples to the
-  velocity through optical flow (off by default in the in vivo recipe).
+  velocity through optical flow (off by default in the in vivo recipe). A known wall (`Wall`:
+  surface points, in-plane normals, normal speed — from a phantom's registration file or a
+  segmentation mask) enters the same way as a skeleton indicator on `I` plus wall-flow rows,
+  and/or as no-penetration rows `n·u = v_n` and IRLS-weighted no-slip rows in the frame.
 
 `DESIGN.md` is the record behind this: the way in on new data, the frame, each row family
 with what was tried and rejected, how to read a fit, the accepted recipe, and the open items.
@@ -58,6 +61,7 @@ with what was tried and rejected, how to read a fit, the accepted recipe, and th
 | `clip.py` | `Clip`: load an export, coherent samples, the fit box, power weights |
 | `frame.py` | the acquisition frame: payload coefficients, `(v_r, v_θ) → (u, w)`, sector collocation, the polar residual oracle |
 | `rows.py` | row families: `doppler_rows`, `itoh_rows`, `physics_ops`/`physics_rows`, `bmode_rows` |
+| `wall.py` | `Wall` (records, phantom file, segmentation mask) and its rows: `wall_image_rows` (skeleton / tent / band), `no_penetration_rows`, `no_slip_rows`, `noslip_irls_weights` |
 | `system.py` | the object API: `CardiacField`, row families, `CardiacSystem.add_*`, `CardiacResult` (evaluate, diagnose, render) |
 | `recipe.py` | `Recipe` (accepted defaults) and `fit` (author → solve → score → write), the dataclass form |
 | `diagnostics.py` | the wrapped-back branch panel, residual split by weight, spurious-flow measure |
@@ -80,6 +84,7 @@ default `~/projects/vkjet`); numpy, scipy; matplotlib + ffmpeg for the videos. T
 ```bash
 PYTHONPATH=~/projects/volkano python tests/test_polar_ops.py   # operator table == polar oracle
 PYTHONPATH=~/projects/volkano python tests/test_rows.py        # Itoh exactness, Doppler rows, weights
+PYTHONPATH=~/projects/volkano python tests/test_wall.py        # wall covectors in the frame, indicator forms, mask -> wall
 ```
 
 The experiments that produced this recipe live in the `vkflow` test repo (docs/invivo).
