@@ -162,8 +162,48 @@ segmentation as confidence-weighted data on that field) is the intended home for
 
 ### Static tissue (`TissueFamily`, in vitro)
 `v = 0` at not-blood samples, weight `mass × (1 − p_blood)`. Built for the in vitro
-phantom where tissue is rigid; in vivo tissue moves and the counterpart is the wall row
-family still to be ported (indicator, skeleton, no-slip).
+phantom where tissue is rigid; in vivo tissue moves and the counterpart is the wall
+family below.
+
+### Wall (`wall.py`; ported 2026-09-17 from the vkflow in vitro and CFD work)
+A `Wall` is surface points per phase with in-plane unit normals and the surface's normal
+speed: from a phantom's registration records (rigid, `v_n = 0`), or from a segmentation
+mask through its signed distance (`Wall.from_mask`: the zero-crossing shell, normals from
+the gradient, `v_n` from the time derivative — the frozen-field form, where the kinematic
+condition `∇I·u = −I_t` at the surface *is* a no-penetration row). Three families read it:
+
+- **Wall image** (`add_wall_image`): indicator rows on `I`. The **skeleton** form puts
+  `I = 1` on the surface points and `I = 0` only beyond a reach, nothing in between, so the
+  ridge peaks on the wall. The flat-top **band** has `∇I = 0` through its interior and its
+  only gradient off the wall, so the optical-flow row imposes wall kinematics on interior
+  blood (measured on the CFD phantom: dropping that row removed 80 % of the shell gap).
+  Kept for A/B. **Tent** falls linearly to the reach. Couples to the flow through
+  `add_wall_flow` (the optical-flow rows without the B-mode).
+- **No-penetration** (`add_no_penetration`): `n·u = v_n` with the normal expressed in the
+  frame, `n_r = n_x sin a + n_z cos a`, `n_θ = n_x cos a − n_z sin a`; mass × reference.
+- **No-slip** (`add_no_slip`): `t·u = 0`. The target is really `0 ± the sub-grid shear`;
+  a uniform weight trades systole for diastole (measured in vkflow), the validated form is
+  IRLS with `σ_t = |u_t|` of a previous fit at each wall point (`u_t=`), near-Pareto over
+  no-penetration alone.
+
+Validation on the Paper-1 phantom against PIV (2026-09-17, object API, accepted in vivo
+recipe plus the wall families, cycle / systole correlation and RMSE in m/s):
+
+| arm | vx | vz | RMSE | wall n·u rms |
+|---|---|---|---|---|
+| raw Doppler only | 0.648 / 0.708 | 0.770 / 0.624 | 0.229 / 0.485 | 0.150 |
+| + no-penetration (mass 1) | 0.800 / 0.863 | 0.890 / 0.778 | 0.134 / 0.264 | 0.050 |
+| + skeleton image (w 3, reach 1.5 mm) + wall-flow (0.15) | 0.784 / 0.859 | 0.874 / 0.784 | 0.122 / 0.225 | 0.025 |
+| + static tissue (10) | 0.762 / 0.845 | 0.809 / 0.792 | 0.114 / 0.231 | 0.023 |
+| DA-2021 (reference) | 0.760 / 0.803 | 0.909 / 0.861 | 0.088 / 0.169 | |
+
+No-penetration rows are the large lever on raw Doppler: lateral correlation goes past the
+reference. The wall field seals the wall further and lowers RMSE at a small cost in
+correlation; tissue rows at 9× reference mass dominate the system and cost vz. The
+systolic gap that remains is not the wall: the phantom's jet (1.3 m/s) is over two Nyquist
+velocities (vNyq 0.585) and the raw-Doppler fit stays inside one (`max |v_r|` 0.70, 0.5 %
+of rows past vNyq), i.e. the systolic core is **not unwrapped** on this clip; see open
+items.
 
 ## 5. Reading a fit
 
@@ -218,6 +258,7 @@ wall rows are the next port.
 | 2026-09-15 | knn neighbours are anisotropic on a sector; use the grid |
 | 2026-09-15 | `make_rows` had dropped `fuzz` in vkjet: every "fuzzed" run before the fix was fixed collocation; claims retracted |
 | 2026-09-17 | results go nowhere near the repo: summaries only, exports under `~/data` |
+| 2026-09-17 | no-penetration rows are the large lever on raw in vitro Doppler (vx 0.65 → 0.80); the systolic core there is a two-wrap unwrapping problem, not a wall problem |
 
 ## 8. Open items
 
@@ -225,12 +266,16 @@ wall rows are the next port.
   clutter at ±vNyq. A data-quality item; the weights halve it, they do not remove it.
 - **Out-of-plane flow**: 2D continuity costs the data. Candidate: a weaker continuity
   (mass, or a source term as a channel), or 3D acquisition.
-- **Wall rows** (indicator, skeleton, no-slip) and the **Cartesian 3D+t operator set**
-  (Navier-Stokes, continuity, optical flow) from vkflow: needed for volumetric data and the
-  CFD phantom, the only 3D benchmark with truth (loader, evaluation, phase indices 6/50 and
-  29/50 to port).
-- **In vitro** (paused): lateral amplitude and early-diastole noise; the evaluator lives
-  in vkflow's examples.
+- **The Cartesian 3D+t operator set** (Navier-Stokes, continuity, optical flow) from
+  vkflow: needed for volumetric data and the CFD phantom, the only 3D benchmark with truth
+  (loader, evaluation, phase indices 6/50 and 29/50 to port). The wall families are
+  2D+t in the frame; the 3D form is the same covector with three components.
+- **In vitro** (paused): the systolic jet at 2.2 vNyq is not unwrapped by the in vivo
+  recipe (branches stay at k = ±1 at most; the recorded raw-Doppler numbers of 2026-09-16
+  were from a configuration with tissue rows and are not reproduced by today's Recipe
+  defaults: vx 0.581 / 0.404, vz 0.722 / 0.394). A two-wrap core needs the Itoh pairs to
+  carry `k = ±2` — the cross-frame pairs vote at the onset of aliasing, the core's interior
+  has no boundary to vote from. The evaluator still lives in vkflow's examples.
 - **Stopping**: the fixed 50 steps is an implicit regulariser (spurious flow grows with
   convergence); the stopping rule exists with its statistical floor and is not used.
 - **Per-step jitter under LM**: the gain ratio reads noise; block-fixed draws or a sample
