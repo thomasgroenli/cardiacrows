@@ -200,10 +200,13 @@ recipe plus the wall families, cycle / systole correlation and RMSE in m/s):
 No-penetration rows are the large lever on raw Doppler: lateral correlation goes past the
 reference. The wall field seals the wall further and lowers RMSE at a small cost in
 correlation; tissue rows at 9× reference mass dominate the system and cost vz. The
-systolic gap that remains is not the wall: the phantom's jet (1.3 m/s) is over two Nyquist
-velocities (vNyq 0.585) and the raw-Doppler fit stays inside one (`max |v_r|` 0.70, 0.5 %
-of rows past vNyq), i.e. the systolic core is **not unwrapped** on this clip; see open
-items.
+systolic gap that remains is not the wall. Measured from the tracked velocity's beam
+component (the quantity the Doppler rows see; the 1.3 m/s PIV peak is the speed, mostly
+across the beam): at most 0.95 m/s = 1.6 vNyq, never two wraps; 31 % of records past vNyq
+at peak systole, 43k rows over the cycle. The raw-Doppler fit unwraps part of it (9k rows
+past vNyq, peak 1.2 vNyq). The power weights are not the cause: the truly aliased rows
+and the wrap-boundary rows carry full weight (median 1.4, `p_blood` 1). Why the rest of a
+shallow, one-wrap core stays inside the first wrap is open; see open items.
 
 ## 5. Reading a fit
 
@@ -258,7 +261,8 @@ wall rows are the next port.
 | 2026-09-15 | knn neighbours are anisotropic on a sector; use the grid |
 | 2026-09-15 | `make_rows` had dropped `fuzz` in vkjet: every "fuzzed" run before the fix was fixed collocation; claims retracted |
 | 2026-09-17 | results go nowhere near the repo: summaries only, exports under `~/data` |
-| 2026-09-17 | no-penetration rows are the large lever on raw in vitro Doppler (vx 0.65 → 0.80); the systolic core there is a two-wrap unwrapping problem, not a wall problem |
+| 2026-09-17 | no-penetration rows are the large lever on raw in vitro Doppler (vx 0.65 → 0.80); the systolic gap is a one-wrap unwrapping shortfall, not a wall problem |
+| 2026-09-17 | "the jet reaches 2.2 vNyq" was the PIV speed, not the beam component the rows see (1.6 vNyq): quote aliasing in the observation direction |
 
 ## 8. Open items
 
@@ -270,12 +274,14 @@ wall rows are the next port.
   vkflow: needed for volumetric data and the CFD phantom, the only 3D benchmark with truth
   (loader, evaluation, phase indices 6/50 and 29/50 to port). The wall families are
   2D+t in the frame; the 3D form is the same covector with three components.
-- **In vitro** (paused): the systolic jet at 2.2 vNyq is not unwrapped by the in vivo
-  recipe (branches stay at k = ±1 at most; the recorded raw-Doppler numbers of 2026-09-16
-  were from a configuration with tissue rows and are not reproduced by today's Recipe
-  defaults: vx 0.581 / 0.404, vz 0.722 / 0.394). A two-wrap core needs the Itoh pairs to
-  carry `k = ±2` — the cross-frame pairs vote at the onset of aliasing, the core's interior
-  has no boundary to vote from. The evaluator still lives in vkflow's examples.
+- **In vitro** (paused): the systolic core is aliased by at most 1.6 vNyq (one wrap,
+  measured on the tracked beam component) and the in vivo recipe unwraps only part of it,
+  with full weight on the aliased rows; the candidates are the pair graph at the phantom's
+  frame rate (about 5 frames of systole) and the temporal resolution. The recorded
+  raw-Doppler numbers of 2026-09-16 were from a configuration with tissue rows and are not
+  reproduced by today's Recipe defaults (vx 0.581 / 0.404, vz 0.722 / 0.394; the grid
+  pairs of the object API give 0.648 / 0.708, 0.770 / 0.624). The evaluator still lives in
+  vkflow's examples.
 - **Stopping**: the fixed 50 steps is an implicit regulariser (spurious flow grows with
   convergence); the stopping rule exists with its statistical floor and is not used.
 - **Per-step jitter under LM**: the gain ratio reads noise; block-fixed draws or a sample
