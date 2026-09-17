@@ -56,8 +56,10 @@ class Recipe:
     bmode_sub: int = 5
     bmode_weight: float = 1.0
     # solve
-    base_grid: tuple = (9, 10, 1, 11)
+    base_grid: tuple = (9, 10, 1, 11)   # coarsest level (t, x, y, z); finest = base x 2^(n_stages-1)
     n_stages: int = 4
+    cell_xz: float = 0.0          # > 0: FINEST spatial cell size in metres (overrides base_grid x/z)
+    cell_t: float = 0.0           # > 0: finest time cell in seconds (overrides base_grid t)
     steps: int = 50               # step budget
     stop_rel: float = 0.0         # > 0: stop when mean(pred/L) over stop_window steps <= this (vkjet)
     stop_window: int = 5
@@ -168,8 +170,20 @@ def fit(clip, recipe: Recipe = None, out=None, gpu=0, ctx=None, verbose=True, sa
                      lo=lo, hi=hi, grid=np.asarray(grids[-1]), t0=float(clip.times[0]), frame=1,
                      loss=float(opt.last_loss if opt.last_loss is not None else np.nan))
 
-    grids = [tuple(g * (1 << k) if g > 1 else 1 for g in R.base_grid) for k in range(R.n_stages)]
+    base = list(R.base_grid)
+    if R.cell_xz > 0 or R.cell_t > 0:
+        # world-unit resolution: the finest grid must have at least extent/cell cells per axis,
+        # rounded UP to the dyadic ladder (base x 2^(n_stages-1)), so the cell is never coarser than asked
+        f = 1 << (R.n_stages - 1)
+        for ax, cell in ((0, R.cell_t), (1, R.cell_xz), (3, R.cell_xz)):
+            if cell > 0:
+                base[ax] = int(np.ceil((hi[ax] - lo[ax]) / cell / f))
+    base = tuple(int(b) for b in base)
+    grids = [tuple(g * (1 << k) if g > 1 else 1 for g in base) for k in range(R.n_stages)]
+    cells = [(hi[k] - lo[k]) / grids[-1][k] for k in range(4)]
     if verbose:
+        print(f"finest grid {grids[-1]}: cells {1e3*cells[0]:.1f} ms, {1e3*cells[1]:.2f} mm (x), "
+              f"{1e3*cells[3]:.2f} mm (z); {int(np.prod(grids[-1]))*5:,} coefficients", flush=True)
         print(f"physics {[(k, v) for k, v in masses.items() if v > 0]} x total weight "
               f"{n_w:,.0f} over {R.n_colloc:,} points"
               f"{f', fuzz {R.colloc_fuzz:g} cells' if R.colloc_fuzz > 0 else ''}"
@@ -192,7 +206,7 @@ def fit(clip, recipe: Recipe = None, out=None, gpu=0, ctx=None, verbose=True, sa
                   f"hash {rows_hash(rows_arg, ops_arg)[:16]}", flush=True)
         if out and save == "full":
             save_rows(os.path.join(out, "system.npz"), rows_arg, ops_arg)
-    res = fit_rows(rows_arg, ops_arg, lo=lo, hi=hi, base_grid=R.base_grid, n_stages=R.n_stages,
+    res = fit_rows(rows_arg, ops_arg, lo=lo, hi=hi, base_grid=base, n_stages=R.n_stages,
                    steps=R.steps, cg_iters=R.cg_iters, dispatch=True, bpx=True,
                    resample_every=(R.resample_every if dynamic else 0),
                    tau=(R.tau if R.wrap else 0.0),
@@ -262,9 +276,15 @@ def fit_file(system_path, lo, hi, recipe: Recipe = None, gpu=0, ctx=None, verbos
     settings only — the rows ARE the experiment; nothing is re-authored."""
     R = recipe or Recipe()
     rows, ops = load_rows(system_path)
+    base = list(R.base_grid)
+    if R.cell_xz > 0 or R.cell_t > 0:
+        f = 1 << (R.n_stages - 1)
+        for ax, cell in ((0, R.cell_t), (1, R.cell_xz), (3, R.cell_xz)):
+            if cell > 0:
+                base[ax] = int(np.ceil((hi[ax] - lo[ax]) / cell / f))
     own_ctx = ctx is None
     ctx = ctx or Context(device_index=int(gpu))
-    res = fit_rows(rows, ops, lo=lo, hi=hi, base_grid=R.base_grid, n_stages=R.n_stages,
+    res = fit_rows(rows, ops, lo=lo, hi=hi, base_grid=tuple(int(b) for b in base), n_stages=R.n_stages,
                    steps=R.steps, cg_iters=R.cg_iters, dispatch=True, bpx=True,
                    tau=(R.tau if R.wrap else 0.0), seed=R.seed, ctx=ctx, verbose=verbose)
     if own_ctx:
