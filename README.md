@@ -6,10 +6,20 @@ ECG) becomes one least-squares row system; vkjet solves exactly that system; not
 solver knob and nothing privileged runs before the solve.
 
 ```python
-from cardiacrows import Clip, Recipe, fit
-clip = Clip.load("data/JA9EJG9O")            # data.npz (+ bmode.npz, ecg.npz) from tools/export_ge.py
-res  = fit(clip, Recipe(), out="runs/JA9EJG9O", gpu=0)
+from cardiacrows import Clip, CardiacField, CardiacSystem, Solve
+clip   = Clip.load("~/data/invivo/JA9EJG9O")          # data.npz (+ bmode.npz) from tools/export_ge.py
+field  = CardiacField.from_clip(clip, cell_xz=1.2e-3, cell_t=30e-3)   # the unknown, resolution in world units
+system = CardiacSystem(field)                          # the objective: row families, masses x Doppler weight
+system.add_doppler(clip, coh_min=0.5, weights="mixture", wrap=True, tau=0.10)
+system.add_itoh(clip, mass=20, graph="grid")
+system.add_continuity(mass=0.3, n_colloc=200_000, fuzz=0.5)
+system.add_momentum(mass=0.3, nu=1e-3, n_colloc=200_000, fuzz=0.5)
+print(system.summary()); system.hash                    # the experiment's identity
+res = system.fit(Solve(bpx=True, steps=50, cg_iters=12, gpu=0))   # convergence devices only
+res.scores(); res.branch_panel([20, 21], out_png="b.png"); res.video("vectors.mp4")
 ```
+
+`Recipe` + `fit()` remain as the dataclass form of the same system (identical rows and hash for the same settings).
 
 ```bash
 PYTHONPATH=~/projects/volkano python scripts/fit.py data/JA9EJG9O runs/JA9EJG9O --gpu 1
@@ -45,7 +55,8 @@ python scripts/video.py data/JA9EJG9O runs/JA9EJG9O --stills 15,21         # vec
 | `clip.py` | `Clip`: load an export, coherent samples, the fit box, power weights |
 | `frame.py` | the acquisition frame: payload coefficients, `(v_r, v_θ) → (u, w)`, sector collocation, the polar residual oracle |
 | `rows.py` | row families: `doppler_rows`, `itoh_rows`, `physics_ops`/`physics_rows`, `bmode_rows` |
-| `recipe.py` | `Recipe` (accepted defaults) and `fit` (author → solve → score → write) |
+| `system.py` | the object API: `CardiacField`, row families, `CardiacSystem.add_*`, `CardiacResult` (evaluate, diagnose, render) |
+| `recipe.py` | `Recipe` (accepted defaults) and `fit` (author → solve → score → write), the dataclass form |
 | `diagnostics.py` | the wrapped-back branch panel, residual split by weight, spurious-flow measure |
 | `video.py` | raw colour-flow overlay; model vectors over B-mode |
 | `tools/export_ge.py` | GE recording → `data.npz`, `bmode.npz`, `ecg.npz` (runs in the doppler_lib environment) |
