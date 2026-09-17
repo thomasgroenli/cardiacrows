@@ -6,4 +6,5 @@ __pycache__/
 *.png
 *.log
 /runs/
+notebooks/runs/
 /data/

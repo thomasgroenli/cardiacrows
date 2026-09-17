@@ -71,10 +71,14 @@ class Recipe:
         return json.dumps(asdict(self), indent=1, default=list)
 
 
-def fit(clip, recipe: Recipe = None, out=None, gpu=0, ctx=None, verbose=True):
+def fit(clip, recipe: Recipe = None, out=None, gpu=0, ctx=None, verbose=True, save="summary"):
     """Author the row system for `clip` under `recipe`, solve it with vkjet,
-    score it, and (if `out`) write coef.npz / rows.npz / recipe.json.
-    Returns a dict with the coefficients, box, grid and scores."""
+    score it, and (if `out`) write the SUMMARY: recipe.json, scores.json,
+    trace.json — a few kB. save="full" also writes coef.npz (the fitted field,
+    tens of MB) and system.npz (the row file, ~100 MB); both are reproducible
+    from the clip and the recipe, so they are not kept by default and are
+    never tracked. Returns a dict with the coefficients, box, grid and scores
+    (pass it to the video/diagnostic functions instead of a directory)."""
     R = recipe or Recipe()
     t0 = time.time()
     m = clip.modulus; vN = clip.vNyq
@@ -159,7 +163,7 @@ def fit(clip, recipe: Recipe = None, out=None, gpu=0, ctx=None, verbose=True):
         if dynamic and R.wrap:
             f = min(1.0, step / float(R.steps))
             _itoh[0] = (R.itoh_w0 / R.itoh_w) ** (1.0 - f)
-        if step in snaps and out:
+        if step in snaps and out and save == "full":
             np.savez(os.path.join(out, f"coef_step{step}.npz"), coef=opt.get_coef(),
                      lo=lo, hi=hi, grid=np.asarray(grids[-1]), t0=float(clip.times[0]), frame=1,
                      loss=float(opt.last_loss if opt.last_loss is not None else np.nan))
@@ -174,7 +178,6 @@ def fit(clip, recipe: Recipe = None, out=None, gpu=0, ctx=None, verbose=True):
               f"{f', Itoh mass {R.itoh_w0:g} -> {R.itoh_w:g}' if R.wrap else ''}", flush=True)
     if out:
         os.makedirs(out, exist_ok=True)
-        save_rows(os.path.join(out, "rows.npz"), vrows, vops)
         with open(os.path.join(out, "recipe.json"), "w") as f_:
             f_.write(R.to_json())
     own_ctx = ctx is None
@@ -187,7 +190,7 @@ def fit(clip, recipe: Recipe = None, out=None, gpu=0, ctx=None, verbose=True):
         if verbose:
             print(f"row system: {len(rows_arg):,} rows, {ops_arg.n_ops} operators, "
                   f"hash {rows_hash(rows_arg, ops_arg)[:16]}", flush=True)
-        if out:
+        if out and save == "full":
             save_rows(os.path.join(out, "system.npz"), rows_arg, ops_arg)
     res = fit_rows(rows_arg, ops_arg, lo=lo, hi=hi, base_grid=R.base_grid, n_stages=R.n_stages,
                    steps=R.steps, cg_iters=R.cg_iters, dispatch=True, bpx=True,
@@ -202,7 +205,7 @@ def fit(clip, recipe: Recipe = None, out=None, gpu=0, ctx=None, verbose=True):
     result = dict(coef=res.coef, extents=np.asarray(res.extents), lo=lo, hi=hi,
                   grid=np.asarray(grid), t_span=t_span, t0=float(clip.times[0]),
                   taxis="full", T=t_span, frame=1, loss=loss)
-    if out:
+    if out and save == "full":
         np.savez(os.path.join(out, "coef.npz"), **result)
 
     # ---- scores -----------------------------------------------------------

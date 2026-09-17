@@ -6,7 +6,7 @@ import os
 
 import numpy as np
 
-from .diagnostics import Evaluator, load_fit
+from .diagnostics import Evaluator, _as_fit
 from .frame import to_cartesian
 
 
@@ -52,9 +52,14 @@ def vector_video(clip, fit_dir, out=None, scale=1.2, full=True, spacing=0.004, a
                  coh_min=0.5, fps=8, stills=(), gpu=0):
     """Model (u, w) arrows over the semi-transparent raw colour flow over the
     B-mode. full=True draws the whole sector (the model is a field); otherwise
-    only where the raw data is coherent. scale = m/s per axis unit (cm)."""
+    only where the raw data is coherent. scale = m/s per axis unit (cm).
+    `fit_dir` is the dict returned by recipe.fit (preferred) or a directory
+    holding coef.npz (save="full"); with a dict, pass `out`."""
     plt, FFMpegWriter = _mpl()
-    fit = load_fit(fit_dir); ev = Evaluator(fit, gpu=gpu)
+    fit = _as_fit(fit_dir); ev = Evaluator(fit, gpu=gpu)
+    name = os.path.basename(fit_dir) if isinstance(fit_dir, (str, os.PathLike)) else clip.tag
+    if out is None:
+        assert isinstance(fit_dir, (str, os.PathLike)), "pass out= when the fit is given as a dict"
     vN = clip.vNyq; vt = clip.v_toward; coh = clip.coherence; mask = coh > coh_min
     Xd, Zd = clip.positions(); B = clip.bmode; az, r = clip.az, clip.r
     t_off = fit["t0"] if fit["t0"] is not None else float(clip.times[0])
@@ -99,7 +104,7 @@ def vector_video(clip, fit_dir, out=None, scale=1.2, full=True, spacing=0.004, a
             q.set_UVC(np.where(show, U[f], np.nan)[inside], np.where(show, W[f], np.nan)[inside])
             sp = np.hypot(U[f], W[f])[show]; dv = dvec[show]
             along = np.abs(U[f][show]*dv[:, 0] + W[f][show]*dv[:, 1]) / np.maximum(sp, 1e-9)
-            ttl.set_text(f"{clip.tag}  {os.path.basename(fit_dir)}  f{f}  t={clip.times[f]-clip.times[0]:.3f}s  "
+            ttl.set_text(f"{clip.tag}  {name}  f{f}  t={clip.times[f]-clip.times[0]:.3f}s  "
                          f"B-mode f{g}\nmodel (u, w); |along beam|/|v| = {np.nanmean(along):.3f}; "
                          f"max |v| {np.nanmax(sp):.2f} m/s")
             w.grab_frame()

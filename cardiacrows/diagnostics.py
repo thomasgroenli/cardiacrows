@@ -119,7 +119,9 @@ def branch_panel(clip, fit_dir, frames, out_png=None, coh_min=0.5, ev=None, peri
                      if i == 1 else "")
             a.set_title(f"f{f} {ttl}{extra}", fontsize=9)
     fig.tight_layout()
-    out_png = out_png or os.path.join(fit_dir, f"branches_f{'_'.join(map(str, frames))}.png")
+    if out_png is None:
+        assert isinstance(fit_dir, (str, os.PathLike)), "pass out_png= when the fit is given as a dict"
+        out_png = os.path.join(fit_dir, f"branches_f{'_'.join(map(str, frames))}.png")
     fig.savefig(out_png); plt.close(fig)
     return out_png
 
