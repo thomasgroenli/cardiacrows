@@ -48,6 +48,9 @@ python scripts/video.py data/JA9EJG9O runs/JA9EJG9O --stills 15,21         # vec
 - **The wall is a field.** The B-mode enters as data rows on an image channel and couples to the
   velocity through optical flow (off by default in the in vivo recipe).
 
+`DESIGN.md` is the record behind this: the way in on new data, the frame, each row family
+with what was tried and rejected, how to read a fit, the accepted recipe, and the open items.
+
 ## Modules
 
 | module | what |
