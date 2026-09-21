@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import numpy as np
 
-from ._solver import (OperatorTable, make_rows, data_operator,
+from ._solver import (OperatorTable, make_rows, data_operator, as_reporter,
                       SLOT_VAL, SLOT_DT, SLOT_DX, SLOT_DZ, SLOT_DXX, SLOT_DZZ)
 from .frame import frame_payload, CH_VR, CH_I
 
@@ -70,13 +70,15 @@ def itoh_rows(x, s, m, w, k=8, t_scale_mm=0.3, max_frac=0.25, mass=1.0, zone=0.0
         keep &= np.maximum(np.abs(s[i]), np.abs(s[j])) > zone * 0.5 * m
     if w_min > 0:
         keep &= np.minimum(w[i], w[j]) > w_min * float(np.median(w))
-    if verbose:
+    rep = as_reporter(verbose)
+    if rep.on:
         dist = np.hypot(x[j, 1] - x[i, 1], x[j, 3] - x[i, 3])
-        print(f"Itoh pairs: {len(i):,} unique from k={k} ({100*(x[i,0]==x[j,0]).mean():.1f}% "
-              f"same-frame, median spacing {1e3*np.median(dist):.2f} mm); {n_viol:,} Itoh "
-              f"violations dropped; kept {int(keep.sum()):,} ({100*keep.mean():.1f}%)"
-              + (f" with zone {zone:g} vNyq" if zone > 0 else "")
-              + (f", w_min {w_min:g} x median" if w_min > 0 else ""), flush=True)
+        rep.tag("itoh", f"{len(i):,} unique pairs from k={k} "
+                        f"({100*(x[i,0]==x[j,0]).mean():.1f}% same-frame, median spacing "
+                        f"{1e3*np.median(dist):.2f} mm); {n_viol:,} Itoh violations dropped; "
+                        f"kept {int(keep.sum()):,} ({100*keep.mean():.1f}%)"
+                        + (f" with zone {zone:g} vNyq" if zone > 0 else "")
+                        + (f", w_min {w_min:g} x median" if w_min > 0 else ""))
     i, j, dy = i[keep], j[keep], dy[keep]
     delta = x[j] - x[i]
     pay = np.zeros((len(i), 8), np.float32)
@@ -223,11 +225,12 @@ def itoh_rows_grid(x, s, m, w, idx, max_frac=0.25, mass=1.0, w_min=0.0, temporal
     n_viol = int((~keep).sum())
     if w_min > 0:
         keep &= np.minimum(w[i], w[j]) > w_min * float(np.median(w))
-    if verbose:
-        print(f"Itoh pairs (grid): {len(i):,} = beam {len(pairs[0]):,} + range {len(pairs[1]):,}"
-              + (f" + frame {len(pairs[2]):,}" if temporal else "")
-              + f"; {n_viol:,} Itoh violations dropped; kept {int(keep.sum()):,} ({100*keep.mean():.1f}%)"
-              + (f", w_min {w_min:g} x median" if w_min > 0 else ""), flush=True)
+    as_reporter(verbose).tag(
+        "itoh", f"grid pairs: {len(i):,} = beam {len(pairs[0]):,} + range {len(pairs[1]):,}"
+                + (f" + frame {len(pairs[2]):,}" if temporal else "")
+                + f"; {n_viol:,} Itoh violations dropped; kept {int(keep.sum()):,} "
+                  f"({100*keep.mean():.1f}%)"
+                + (f", w_min {w_min:g} x median" if w_min > 0 else ""))
     i, j, dy = i[keep], j[keep], dy[keep]
     delta = x[j] - x[i]
     if period > 0:                        # folded time: the +1 frame may sit across the seam

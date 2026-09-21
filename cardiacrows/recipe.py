@@ -16,7 +16,8 @@ from dataclasses import dataclass, asdict, field
 import numpy as np
 
 from ._solver import (Context, Axes, ApplyForward, gather_fields_jet, fit_rows,
-                      merge_row_sets, save_rows, load_rows, rows_hash, SLOT_VAL)
+                      merge_row_sets, save_rows, load_rows, rows_hash, SLOT_VAL,
+                      as_reporter)
 from .frame import sector_colloc, polar_residuals
 from .rows import (doppler_rows, itoh_rows, itoh_rows_grid, physics_ops, physics_rows, bmode_rows,
                    tissue_rows, wrap)
@@ -82,6 +83,9 @@ def fit(clip, recipe: Recipe = None, out=None, gpu=0, ctx=None, verbose=True, sa
     never tracked. Returns a dict with the coefficients, box, grid and scores
     (pass it to the video/diagnostic functions instead of a directory)."""
     R = recipe or Recipe()
+    # one reporter for the whole fit: the authoring lines below and vkjet's own
+    # solver lines then land on the same column, as one block
+    rep = as_reporter(verbose)
     t0 = time.time()
     m = clip.modulus; vN = clip.vNyq
     x, s, fi, mask = clip.samples(R.coh_min, period=R.period)
@@ -89,18 +93,19 @@ def fit(clip, recipe: Recipe = None, out=None, gpu=0, ctx=None, verbose=True, sa
     n = len(x)
     if R.weights:
         w, winfo = clip.phase_weights(mask, n_pack=R.n_pack, mixture=(R.weights >= 2),
-                                      verbose=verbose)
+                                      verbose=rep)
     else:
         w, winfo = np.ones(n, np.float32), {}
     n_w = float(w.sum())
     lo, hi = clip.box(R.t_pad_frames, period=R.period)
     Lh = float(max(hi[1] - lo[1], hi[3] - lo[3]))
     t_span = float(R.period) if R.period > 0 else clip.t_span
-    if verbose:
+    if rep.on:
         near = np.mean(np.abs(s) > 0.8 * vN)
-        print(f"{clip.tag}: {n:,} Doppler rows (coh>{R.coh_min}); vNyq {vN:.3f}, targets rms "
-              f"{np.sqrt(np.mean(s.astype(float)**2)):.3f}, {100*near:.1f}% within 20% of vNyq; "
-              f"wrap={R.wrap} cont={R.cont:g} mom={R.mom:g} of={R.of:g}", flush=True)
+        rep.tag("clip", f"{clip.tag}: {n:,} Doppler rows (coh>{R.coh_min}); vNyq {vN:.3f}, "
+                        f"targets rms {np.sqrt(np.mean(s.astype(float)**2)):.3f}, "
+                        f"{100*near:.1f}% within 20% of vNyq; wrap={R.wrap} "
+                        f"cont={R.cont:g} mom={R.mom:g} of={R.of:g}")
 
     # ---- data rows --------------------------------------------------------
     vrows, vops = doppler_rows(x, s, w, modulus=(m if R.wrap else 0.0))
@@ -109,25 +114,23 @@ def fit(clip, recipe: Recipe = None, out=None, gpu=0, ctx=None, verbose=True, sa
         brows, bops = bmode_rows(clip, float(clip.times[0]), t_span, float(hi[3]),
                                  sub=R.bmode_sub, weight=R.bmode_weight, period=R.period)
         data_sets.append((brows, bops))
-        if verbose:
-            print(f"B-mode rows: {len(brows):,}, weight {R.bmode_weight:g}", flush=True)
+        rep.tag("bmode", f"{len(brows):,} rows, weight {R.bmode_weight:g}")
     if R.tissue > 0:
         assert R.weights >= 2, "tissue rows need the blood/residual mixture (weights=2)"
         pb = winfo["p_blood"]; sel = pb < 0.5
         trows, tops = tissue_rows(x[sel], R.tissue * (1.0 - pb[sel]))
         data_sets.append((trows, tops))
-        if verbose:
-            print(f"tissue rows: {int(sel.sum()):,} samples x 2 channels, mass {R.tissue:g} x (1 - p_blood) "
-                  f"(total weight {float(trows['w'].sum()):,.0f})", flush=True)
+        rep.tag("tissue", f"{int(sel.sum()):,} samples x 2 channels, mass {R.tissue:g} "
+                          f"x (1 - p_blood) (total weight {float(trows['w'].sum()):,.0f})")
     irows = iops = None
     if R.wrap and R.itoh_graph == "grid":
         irows, iops = itoh_rows_grid(x, s, m, w, (fi, ai_, ri_), max_frac=R.itoh_max,
                                      mass=R.itoh_w, w_min=R.itoh_wmin, period=R.period,
-                                     verbose=verbose)
+                                     verbose=rep)
     elif R.wrap:
         irows, iops = itoh_rows(x, s, m, w, k=R.itoh_k, t_scale_mm=R.itoh_t_mm,
                                 max_frac=R.itoh_max, mass=R.itoh_w, zone=R.itoh_zone,
-                                w_min=R.itoh_wmin, verbose=verbose)
+                                w_min=R.itoh_wmin, verbose=rep)
 
     # ---- physics rows -----------------------------------------------------
     pops, pid = physics_ops(Lh, R.nu)
@@ -152,10 +155,10 @@ def fit(clip, recipe: Recipe = None, out=None, gpu=0, ctx=None, verbose=True, sa
                 _prows[0] = phys(_draw[0] if R.redraw else R.seed + 1)
             sets.append((_prows[0], pops))
         rows, ops = merge_row_sets(*sets)
-        if verbose and (_draw[0] <= 2 or _draw[0] % 5 == 0):
-            print(f"  [rows] draw {_draw[0]}: {len(rows):,} rows"
-                  f"{f', itoh mass {R.itoh_w*_itoh[0]:.3g}x' if irows is not None else ''} "
-                  f"({time.time()-t0:.0f}s)", flush=True)
+        if _draw[0] <= 2 or _draw[0] % 5 == 0:
+            rep.tag("rows", f"draw {_draw[0]}: {len(rows):,} rows"
+                            + (f", itoh mass {R.itoh_w*_itoh[0]:.3g}x" if irows is not None else "")
+                            + f"   ({time.time()-t0:.0f}s)")
         return rows, ops
 
     snaps = set(int(v) for v in R.snapshots)
@@ -181,15 +184,15 @@ def fit(clip, recipe: Recipe = None, out=None, gpu=0, ctx=None, verbose=True, sa
     base = tuple(int(b) for b in base)
     grids = [tuple(g * (1 << k) if g > 1 else 1 for g in base) for k in range(R.n_stages)]
     cells = [(hi[k] - lo[k]) / grids[-1][k] for k in range(4)]
-    if verbose:
-        print(f"finest grid {grids[-1]}: cells {1e3*cells[0]:.1f} ms, {1e3*cells[1]:.2f} mm (x), "
-              f"{1e3*cells[3]:.2f} mm (z); {int(np.prod(grids[-1]))*5:,} coefficients", flush=True)
-        print(f"physics {[(k, v) for k, v in masses.items() if v > 0]} x total weight "
-              f"{n_w:,.0f} over {R.n_colloc:,} points"
-              f"{f', fuzz {R.colloc_fuzz:g} cells' if R.colloc_fuzz > 0 else ''}"
-              f"{', redrawn' if R.redraw else ', fixed'}; grid {grids[-1]}; BPX cold, "
-              f"{R.steps} steps, cg {R.cg_iters}, tau {R.tau:g}"
-              f"{f', Itoh mass {R.itoh_w0:g} -> {R.itoh_w:g}' if R.wrap else ''}", flush=True)
+    rep.tag("grid", f"finest {grids[-1]}: cells {1e3*cells[0]:.1f} ms, "
+                    f"{1e3*cells[1]:.2f} mm (x), {1e3*cells[3]:.2f} mm (z); "
+                    f"{int(np.prod(grids[-1]))*5:,} coefficients")
+    rep.tag("physics", f"{[(k, v) for k, v in masses.items() if v > 0]} x total weight "
+                       f"{n_w:,.0f} over {R.n_colloc:,} points"
+                       + (f", fuzz {R.colloc_fuzz:g} cells" if R.colloc_fuzz > 0 else "")
+                       + (", redrawn" if R.redraw else ", fixed")
+                       + f"; BPX cold, {R.steps} steps, cg {R.cg_iters}, tau {R.tau:g}"
+                       + (f", Itoh mass {R.itoh_w0:g} -> {R.itoh_w:g}" if R.wrap else ""))
     if out:
         os.makedirs(out, exist_ok=True)
         with open(os.path.join(out, "recipe.json"), "w") as f_:
@@ -201,9 +204,8 @@ def fit(clip, recipe: Recipe = None, out=None, gpu=0, ctx=None, verbose=True, sa
         rows_arg, ops_arg = rows_for, None
     else:
         rows_arg, ops_arg = rows_for(grids[-1])          # ONE static system = the experiment
-        if verbose:
-            print(f"row system: {len(rows_arg):,} rows, {ops_arg.n_ops} operators, "
-                  f"hash {rows_hash(rows_arg, ops_arg)[:16]}", flush=True)
+        rep.tag("system", f"{len(rows_arg):,} rows, {ops_arg.n_ops} operators, "
+                          f"hash {rows_hash(rows_arg, ops_arg)[:16]}")
         if out and save == "full":
             save_rows(os.path.join(out, "system.npz"), rows_arg, ops_arg)
     res = fit_rows(rows_arg, ops_arg, lo=lo, hi=hi, base_grid=base, n_stages=R.n_stages,
@@ -211,10 +213,9 @@ def fit(clip, recipe: Recipe = None, out=None, gpu=0, ctx=None, verbose=True, sa
                    resample_every=(R.resample_every if dynamic else 0),
                    tau=(R.tau if R.wrap else 0.0),
                    callback=(cb if (dynamic and R.wrap) or snaps else None), seed=R.seed,
-                   stop_rel=R.stop_rel, stop_window=R.stop_window, ctx=ctx, verbose=verbose)
+                   stop_rel=R.stop_rel, stop_window=R.stop_window, ctx=ctx, verbose=rep)
     loss = float(res.stage_losses[-1])
-    if verbose:
-        print(f"fit done in {time.time()-t0:.0f}s, loss {loss:.6g}", flush=True)
+    rep.tag("done", f"loss {loss:.6g} in {time.time()-t0:.0f}s")
     grid = grids[-1]
     result = dict(coef=res.coef, extents=np.asarray(res.extents), lo=lo, hi=hi,
                   grid=np.asarray(grid), t_span=t_span, t0=float(clip.times[0]),
@@ -248,16 +249,19 @@ def fit(clip, recipe: Recipe = None, out=None, gpu=0, ctx=None, verbose=True, sa
     rms = lambda a: float(np.sqrt(np.mean(a ** 2)))   # noqa: E731
     scores.update(heldout_cont=rms(cont), heldout_momr=rms(momr), heldout_momt=rms(momt),
                   heldout_of=rms(of), p_max=float(np.abs(J[:, SLOT_VAL, 3]).max()))
-    if verbose:
-        print(f"v_r: wrapped residual rms {scores['resid_wrapped']:.4f} (blood rows w>.5: "
-              f"{scores['resid_wrapped_blood']:.4f}, weighted {scores['resid_wrapped_weighted']:.4f}; "
-              f"targets {np.sqrt(np.mean(sd**2)):.4f}); branches k=-1 {100*scores['branch_neg']:.2f}% "
-              f"/ +1 {100*scores['branch_pos']:.2f}%; rows past vNyq {100*scores['past_vnyq']:.2f}%; "
-              f"max |v_r| {scores['max_vr']:.3f}", flush=True)
-        print(f"v_theta at the rows: rms {scores['vt_rms']:.4f}, max {scores['vt_max']:.4f}", flush=True)
-        print(f"held-out residuals (rms): continuity {scores['heldout_cont']:.2f} 1/s, momentum r "
-              f"{scores['heldout_momr']:.2f} theta {scores['heldout_momt']:.2f} m/s^2, optical flow "
-              f"{scores['heldout_of']:.3f} 1/s; |p| max {scores['p_max']:.3f}", flush=True)
+    if rep.on:
+        rep.tag("v_r", f"wrapped residual rms {scores['resid_wrapped']:.4f} (blood rows w>.5: "
+                       f"{scores['resid_wrapped_blood']:.4f}, weighted "
+                       f"{scores['resid_wrapped_weighted']:.4f}; targets "
+                       f"{np.sqrt(np.mean(sd**2)):.4f}); branches k=-1 "
+                       f"{100*scores['branch_neg']:.2f}% / +1 {100*scores['branch_pos']:.2f}%; "
+                       f"rows past vNyq {100*scores['past_vnyq']:.2f}%; "
+                       f"max |v_r| {scores['max_vr']:.3f}")
+        rep.tag("v_theta", f"at the rows: rms {scores['vt_rms']:.4f}, max {scores['vt_max']:.4f}")
+        rep.tag("heldout", f"rms: continuity {scores['heldout_cont']:.2f} 1/s, momentum r "
+                           f"{scores['heldout_momr']:.2f} theta {scores['heldout_momt']:.2f} "
+                           f"m/s^2, optical flow {scores['heldout_of']:.3f} 1/s; "
+                           f"|p| max {scores['p_max']:.3f}")
     if out:
         with open(os.path.join(out, "scores.json"), "w") as f_:
             json.dump(scores, f_, indent=1)

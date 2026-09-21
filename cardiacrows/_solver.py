@@ -13,3 +13,4 @@ from vkjet.eqrow import (OperatorTable, gather_fields_jet, SLOT_VAL,  # noqa: E4
                          SLOT_DT, SLOT_DX, SLOT_DY, SLOT_DZ, SLOT_DXX, SLOT_DZZ)
 from vkjet.rowfit import fit_rows                                   # noqa: E402,F401
 from vkjet.apply import ApplyForward                                # noqa: E402,F401
+from vkjet.report import Reporter, as_reporter                     # noqa: E402,F401

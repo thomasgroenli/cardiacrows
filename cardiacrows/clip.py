@@ -11,6 +11,8 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
+from ._solver import as_reporter
+
 
 @dataclass
 class Clip:
@@ -132,6 +134,7 @@ class Clip:
         stopband residual (power ~ -3 dB, coherent, readings piled at +-vNyq)
         is a different signal with a biased reading, so its information is
         p x precision, not precision. Normalised to median 1."""
+        rep = as_reporter(verbose)
         r0, coh = self.rho0, self.coherence
         N0 = float(np.median(r0[coh < 0.35]))
         snr = r0[mask] / N0
@@ -154,16 +157,16 @@ class Clip:
             p_blood = g[:, hi_c]
             w = w * p_blood
             info.update(mix_mu=mu, mix_sigma=sg, mix_share=pi, p_blood=p_blood)
-            if verbose:
-                print(f"weights: mixture on SNR dB — residual N({mu[lo_c]:.1f}, {sg[lo_c]:.1f}) share "
-                      f"{pi[lo_c]:.2f}; blood N({mu[hi_c]:.1f}, {sg[hi_c]:.1f}) share {pi[hi_c]:.2f}",
-                      flush=True)
+            rep.tag("weights", f"mixture on SNR dB — residual "
+                               f"N({mu[lo_c]:.1f}, {sg[lo_c]:.1f}) share {pi[lo_c]:.2f}; "
+                               f"blood N({mu[hi_c]:.1f}, {sg[hi_c]:.1f}) share {pi[hi_c]:.2f}")
         w = (w / np.median(w)).astype(np.float32)
-        if verbose:
+        if rep.on:
             s = -self.v_toward[mask]; near = np.abs(s) > 0.8 * self.vNyq
-            print(f"weights: noise floor {info['N0_dB']:.1f} dB, blood coherence {rho_s:.2f}, "
-                  f"N {n_pack}; p10/50/90 {np.percentile(w, 10):.3f}/{np.median(w):.3f}/"
-                  f"{np.percentile(w, 90):.3f}; near-vNyq rows {np.median(w[near]):.3f} vs "
-                  f"others {np.median(w[~near]):.3f}; total {w.sum():,.0f} of {len(w):,}",
-                  flush=True)
+            rep.tag("weights", f"noise floor {info['N0_dB']:.1f} dB, blood coherence "
+                               f"{rho_s:.2f}, N {n_pack}; p10/50/90 "
+                               f"{np.percentile(w, 10):.3f}/{np.median(w):.3f}/"
+                               f"{np.percentile(w, 90):.3f}; near-vNyq rows "
+                               f"{np.median(w[near]):.3f} vs others {np.median(w[~near]):.3f}; "
+                               f"total {w.sum():,.0f} of {len(w):,}")
         return w, info
