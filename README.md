@@ -7,7 +7,7 @@ solver knob and nothing privileged runs before the solve.
 
 ```python
 from cardiacrows import Clip, CardiacField, CardiacSystem, Solve
-clip   = Clip.load("~/data/invivo/JA9EJG9O")          # data.npz (+ bmode.npz) from tools/export_ge.py
+clip   = Clip.load()          # data.npz (+ bmode.npz) 
 field  = CardiacField.from_clip(clip, cell_xz=1.2e-3, cell_t=30e-3)   # the unknown, resolution in world units
 system = CardiacSystem(field)                          # the objective: row families, masses x Doppler weight
 system.add_doppler(clip, coh_min=0.5, weights="mixture", wrap=True, tau=0.10)
@@ -21,13 +21,8 @@ res.scores(); res.branch_panel([20, 21], out_png="b.png"); res.video("vectors.mp
 
 `Recipe` + `fit()` remain as the dataclass form of the same system (identical rows and hash for the same settings).
 
-```bash
-PYTHONPATH=~/projects/volkano python scripts/fit.py data/JA9EJG9O runs/JA9EJG9O --gpu 1
-python scripts/diag.py  data/JA9EJG9O runs/JA9EJG9O --frames 20,21,22,23   # wrapped-back panel
-python scripts/video.py data/JA9EJG9O runs/JA9EJG9O --stills 15,21         # vectors over B-mode
-```
 
-## The design (Thomas Grønli)
+## The design
 
 - **Physics are rows.** Collocation points are explicit rows; a PDE is a measurement; a
   regularisation weight is a row weight. The solver has no implicit regulariser.
