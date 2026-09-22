@@ -1,7 +1,7 @@
 """The recipe: which rows, at what mass, and the solve settings. Defaults are
 the accepted in vivo recipe (three clips of one exam, 2026-09-15, judged on the
 videos): wrapped Doppler rows with power weights, cross-frame Itoh pairs at a
-constant mass, fixed fuzzed physics rows (polar continuity and momentum at
+constant mass, fixed physics rows quadratured over their cells (polar continuity and momentum at
 0.3), cold BPX solve, fixed step budget. With the defaults the whole
 experiment is ONE static row system: fit() writes it to rows.npz with its
 content hash, and fit_file() reproduces the solve from that file alone.
@@ -48,8 +48,9 @@ class Recipe:
     of: float = 0.0
     nu: float = 1e-3              # effective viscosity nu * Lh (flow5 convention)
     n_colloc: int = 200_000
-    colloc_fuzz: float = 0.5      # cell-unit jitter of the physics rows in the kernel (0 = none)
-    redraw: bool = False          # redraw the collocation set at every resample (the pre-fuzz way)
+    colloc_k: int = 2             # quadrature nodes per physics row, inside its own cell
+                                  # (0 = a point row; a fixed point overfits)
+    redraw: bool = False          # re-author the collocation set at every resample
     resample_every: int = 0       # steps between re-authoring (0 = one static row system);
                                   # needed only by redraw=True or a mass schedule
     tissue: float = 0.0           # > 0: STATIC-tissue rows (v = 0) at not-blood samples, weight tissue x (1 - p_blood)
@@ -143,7 +144,7 @@ def fit(clip, recipe: Recipe = None, out=None, gpu=0, ctx=None, verbose=True, sa
     def phys(seed):
         P = sector_colloc(R.n_colloc, tlo, thi, clip.az.min(), clip.az.max(), 0.01,
                           float(hi[3]), seed=seed)
-        return physics_rows(P, pid, masses, n_w, fuzz=R.colloc_fuzz)
+        return physics_rows(P, pid, masses, n_w, k=R.colloc_k)
 
     def rows_for(grid):
         _draw[0] += 1
@@ -189,7 +190,8 @@ def fit(clip, recipe: Recipe = None, out=None, gpu=0, ctx=None, verbose=True, sa
                     f"{int(np.prod(grids[-1]))*5:,} coefficients")
     rep.tag("physics", f"{[(k, v) for k, v in masses.items() if v > 0]} x total weight "
                        f"{n_w:,.0f} over {R.n_colloc:,} points"
-                       + (f", fuzz {R.colloc_fuzz:g} cells" if R.colloc_fuzz > 0 else "")
+                       + (f", {R.colloc_k} quadrature nodes/cell" if R.colloc_k > 0
+                          else ", point rows")
                        + (", redrawn" if R.redraw else ", fixed")
                        + f"; BPX cold, {R.steps} steps, cg {R.cg_iters}, tau {R.tau:g}"
                        + (f", Itoh mass {R.itoh_w0:g} -> {R.itoh_w:g}" if R.wrap else ""))

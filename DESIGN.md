@@ -143,9 +143,13 @@ The Itoh condition as rows on `v_r`: for a neighbouring pair `(i, j)`,
 
 ### Continuity and momentum (`ContinuityFamily`, `MomentumFamily`)
 200 000 collocation points drawn once on the sector (`sector_colloc`, uniform in the
-sector's area and in time), **fixed** across the solve, with `fuzz = 0.5` cells so each row
-declares a measure. Redrawing the set every few steps was the earlier habit and was
-dropped: with fuzz it added nothing and forced a rebind. Mass 0.3 each × reference weight
+sector's area and in time), **fixed** across the solve, with `k = 2` so each row is a
+2-point quadrature of the cell it falls in rather than a point. Redrawing the set every
+few steps was the earlier habit and was dropped: it added nothing and forced a rebind.
+(Until 2026-09-22 the same job was done by `fuzz = 0.5`, a per-step Gaussian jitter of
+the evaluation point. That made the objective MOVE between steps, which cost the exact
+line search, the LM gain ratio, an honest loss and multiplier splitting; the cell
+quadrature is deterministic and keeps all four. See vkjet DESIGN §5.) Mass 0.3 each × reference weight
 ("increase physics weight" from 0.1, accepted). ν = 1e-3 (effective ν·Lh).
 
 The physics rows are what turn the beam projection into a field: they deproject (move
@@ -227,7 +231,7 @@ shallow, one-wrap core stays inside the first wrap is open; see open items.
 ```
 Doppler   coh > 0.5, wrap, τ 0.10, power weights (mixture)
 Itoh      cross-frame grid pairs, t_mm 0.3, mass 20, w_min 0.1
-Physics   continuity 0.3, momentum 0.3 (ν 1e-3), 200k fixed points, fuzz 0.5
+Physics   continuity 0.3, momentum 0.3 (ν 1e-3), 200k fixed points, k = 2
 Solve     BPX cold, 50 steps, cg 12, base grid (9, 10, 1, 11) × 4 stages
 ```
 
@@ -260,6 +264,7 @@ wall rows are the next port.
 | 2026-09-15 | the zone filter's reasoning was wrong (a small reading can be any branch); retracted |
 | 2026-09-15 | knn neighbours are anisotropic on a sector; use the grid |
 | 2026-09-15 | `make_rows` had dropped `fuzz` in vkjet: every "fuzzed" run before the fix was fixed collocation; claims retracted |
+| 2026-09-22 | jitter retired: a row declares a QUADRATURE of its cell (`k`), not a sigma — the objective stops moving between steps |
 | 2026-09-17 | results go nowhere near the repo: summaries only, exports under `~/data` |
 | 2026-09-17 | no-penetration rows are the large lever on raw in vitro Doppler (vx 0.65 → 0.80); the systolic gap is a one-wrap unwrapping shortfall, not a wall problem |
 | 2026-09-17 | "the jet reaches 2.2 vNyq" was the PIV speed, not the beam component the rows see (1.6 vNyq): quote aliasing in the observation direction |

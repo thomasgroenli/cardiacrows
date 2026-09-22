@@ -6,8 +6,8 @@ methods, and a CardiacResult that evaluates, diagnoses and renders.
     system = CardiacSystem(field)
     system.add_doppler(clip, coh_min=0.5, weights="mixture", wrap=True, tau=0.10)
     system.add_itoh(clip, mass=20, graph="grid")
-    system.add_continuity(mass=0.3, n_colloc=200_000, fuzz=0.5)
-    system.add_momentum(mass=0.3, nu=1e-3, n_colloc=200_000, fuzz=0.5)
+    system.add_continuity(mass=0.3, n_colloc=200_000, k=2)
+    system.add_momentum(mass=0.3, nu=1e-3, n_colloc=200_000, k=2)
     print(system.summary())
     res = system.fit(Solve(steps=50, gpu=1))
     res.branch_panel([20, 21], out_png="branches.png"); res.video("vectors.mp4")
@@ -111,8 +111,8 @@ class _PhysicsFamily:
     """One polar physics operator family at its own collocation draw."""
     key = None
 
-    def __init__(self, mass, n_colloc=200_000, fuzz=0.5, nu=1e-3, seed=1, name=None):
-        self.mass = mass; self.n_colloc = n_colloc; self.fuzz = fuzz; self.nu = nu; self.seed = seed
+    def __init__(self, mass, n_colloc=200_000, k=2, nu=1e-3, seed=1, name=None):
+        self.mass = mass; self.n_colloc = n_colloc; self.k = int(k); self.nu = nu; self.seed = seed
         self.name = name or self.key
 
     def build(self, system):
@@ -124,10 +124,11 @@ class _PhysicsFamily:
         masses = {k: 0.0 for k in ids}
         for k in self.keys:
             masses[k] = self.mass
-        return physics_rows(P, ids, masses, system.reference_weight, fuzz=self.fuzz), ops
+        return physics_rows(P, ids, masses, system.reference_weight, k=self.k), ops
 
     def describe(self):
-        return f"mass={self.mass:g} x Doppler weight over {self.n_colloc:,} points, fuzz={self.fuzz:g}"
+        return (f"mass={self.mass:g} x Doppler weight over {self.n_colloc:,} points, "
+                f"{self.k} quadrature node(s)/cell")
 
 
 class ContinuityFamily(_PhysicsFamily):
@@ -144,10 +145,10 @@ class MomentumFamily(_PhysicsFamily):
 class OpticalFlowFamily:
     """The B-mode as image rows on channel I plus optical-flow rows coupling I to the flow."""
 
-    def __init__(self, clip, mass=0.05, image_weight=1.0, sub=5, n_colloc=200_000, fuzz=0.5, seed=2,
+    def __init__(self, clip, mass=0.05, image_weight=1.0, sub=5, n_colloc=200_000, k=2, seed=2,
                  name="optical-flow"):
         self.clip = clip; self.mass = mass; self.image_weight = image_weight; self.sub = sub
-        self.n_colloc = n_colloc; self.fuzz = fuzz; self.seed = seed; self.name = name
+        self.n_colloc = n_colloc; self.k = int(k); self.seed = seed; self.name = name
 
     def build(self, system):
         f = system.field
@@ -158,7 +159,7 @@ class OpticalFlowFamily:
         az0, az1, r_min, r_max = f.sector
         P = sector_colloc(self.n_colloc, np.array([0.0, f.lo[1], f.lo[2], f.lo[3]]),
                           np.array([f.t_span, f.hi[1], f.hi[2], f.hi[3]]), az0, az1, r_min, r_max, seed=self.seed)
-        orows = physics_rows(P, ids, {"of": self.mass}, system.reference_weight, fuzz=self.fuzz)
+        orows = physics_rows(P, ids, {"of": self.mass}, system.reference_weight, k=self.k)
         return merge_row_sets((brows, bops), (orows, ops))
 
     def describe(self):

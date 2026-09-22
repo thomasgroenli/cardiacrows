@@ -133,24 +133,27 @@ def physics_ops(Lh, nu=1e-3):
     return ops, ids
 
 
-def physics_rows(P, ids, masses, total_weight, fuzz=0.0):
+def physics_rows(P, ids, masses, total_weight, k=0):
     """Physics rows at collocation points P (n, 4): one row per point per
     family in `masses` ({"cont": .3, "momr": .3, ...}; 0 = off), each family
     carrying mass x total_weight spread over the points. Same payload for
-    every family at a point (the frame). `fuzz` > 0 (cell units) makes each
-    row a measure about its point — jittered in the kernel every step — which
-    replaces redrawing the collocation set: a fixed set overfits, a jittered
-    one integrates. (The payload is the frame at the drawn point, not the
-    jittered one: sub-cell jitter of 1/r and the angles is negligible.)"""
+    every family at a point (the frame).
+
+    `k` > 0 makes each row a K-point QUADRATURE of the cell its point falls
+    in, instead of a point: a physics row asserts the equation over a region
+    of the domain, and a single fixed point gets overfitted. The nodes are
+    deterministic, so the objective does not move between steps and nothing
+    has to be redrawn. (The payload is the frame at the row's own point, not
+    at each node: sub-cell variation of 1/r and the angles is negligible.)"""
     n = len(P)
     pay = frame_payload(P)
     parts = []
-    for k, mass in masses.items():
+    for fam, mass in masses.items():
         if mass <= 0:
             continue
         w = np.full(n, mass * total_weight / n, np.float32)
-        parts.append(make_rows(P, np.full(n, ids[k], np.int32), w, np.zeros(n, np.float32), pay,
-                               fuzz=float(fuzz)))
+        parts.append(make_rows(P, np.full(n, ids[fam], np.int32), w,
+                               np.zeros(n, np.float32), pay, k=int(k)))
     return np.concatenate(parts) if parts else None
 
 

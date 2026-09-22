@@ -12,8 +12,8 @@ field  = CardiacField.from_clip(clip, cell_xz=1.2e-3, cell_t=30e-3)   # the unkn
 system = CardiacSystem(field)                          # the objective: row families, masses x Doppler weight
 system.add_doppler(clip, coh_min=0.5, weights="mixture", wrap=True, tau=0.10)
 system.add_itoh(clip, mass=20, graph="grid")
-system.add_continuity(mass=0.3, n_colloc=200_000, fuzz=0.5)
-system.add_momentum(mass=0.3, nu=1e-3, n_colloc=200_000, fuzz=0.5)
+system.add_continuity(mass=0.3, n_colloc=200_000, k=2)
+system.add_momentum(mass=0.3, nu=1e-3, n_colloc=200_000, k=2)
 print(system.summary()); system.hash                    # the experiment's identity
 res = system.fit(Solve(bpx=True, steps=50, cg_iters=12, gpu=0))   # convergence devices only
 res.scores(); res.branch_panel([20, 21], out_png="b.png"); res.video("vectors.mp4")
