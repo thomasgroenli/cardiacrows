@@ -49,14 +49,18 @@ def cfi_video(clip, out, coh_min=0.5, fps=8, stills=()):
 
 
 def vector_video(clip, fit_dir, out=None, scale=1.2, full=True, spacing=0.004, alpha=0.45,
-                 coh_min=0.5, fps=8, stills=(), gpu=0):
+                 coh_min=0.5, fps=8, stills=(), gpu=0, ev=None):
     """Model (u, w) arrows over the semi-transparent raw colour flow over the
     B-mode. full=True draws the whole sector (the model is a field); otherwise
     only where the raw data is coherent. scale = m/s per axis unit (cm).
     `fit_dir` is the dict returned by recipe.fit (preferred) or a directory
-    holding coef.npz (save="full"); with a dict, pass `out`."""
+    holding coef.npz (save="full"); with a dict, pass `out`. `ev`, as in
+    diagnostics: an evaluator of world points (n, 4) -> (n, 5) channels to
+    use instead of one built from the fit (which then only supplies t0)."""
     plt, FFMpegWriter = _mpl()
-    fit = _as_fit(fit_dir); ev = Evaluator(fit, gpu=gpu)
+    fit = _as_fit(fit_dir)
+    own = ev is None
+    ev = ev or Evaluator(fit, gpu=gpu)
     name = os.path.basename(fit_dir) if isinstance(fit_dir, (str, os.PathLike)) else clip.tag
     if out is None:
         assert isinstance(fit_dir, (str, os.PathLike)), "pass out= when the fit is given as a dict"
@@ -76,7 +80,8 @@ def vector_video(clip, fit_dir, out=None, scale=1.2, full=True, spacing=0.004, a
                         GZ.ravel()], 1)
         F = ev(pts)
         U[f], W[f] = to_cartesian(F[:, 0].reshape(GX.shape), F[:, 1].reshape(GX.shape), GX, GZ)
-    ev.close()
+    if own:
+        ev.close()
     dvec = np.stack([np.sin(ga), np.cos(ga)], -1)
     fig, ax = plt.subplots(figsize=(9, 8.4), dpi=110); ax.set_facecolor("black")
     im = ax.imshow(B["img"][0].T, cmap="gray", vmin=0, vmax=255, origin="upper",
