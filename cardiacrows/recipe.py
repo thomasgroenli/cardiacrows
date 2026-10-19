@@ -16,11 +16,11 @@ from dataclasses import dataclass, asdict, field
 import numpy as np
 
 from ._solver import (Context, Axes, ApplyForward, gather_fields_jet, fit_rows,
-                      merge_row_sets, save_rows, load_rows, rows_hash, SLOT_VAL,
+                      merge_row_sets, save_rows, load_rows, SLOT_VAL,
                       as_reporter)
 from .frame import sector_colloc, polar_residuals
 from .rows import (doppler_rows, itoh_rows, itoh_rows_grid, physics_ops, physics_rows, bmode_rows,
-                   tissue_rows, wrap)
+                   tissue_rows, wrap, system_hash)
 
 
 @dataclass
@@ -207,7 +207,7 @@ def fit(clip, recipe: Recipe = None, out=None, gpu=0, ctx=None, verbose=True, sa
     else:
         rows_arg, ops_arg = rows_for(grids[-1])          # ONE static system = the experiment
         rep.tag("system", f"{len(rows_arg):,} rows, {ops_arg.n_ops} operators, "
-                          f"hash {rows_hash(rows_arg, ops_arg)[:16]}")
+                          f"hash {system_hash(rows_arg, ops_arg)[:16]}")
         if out and save == "full":
             save_rows(os.path.join(out, "system.npz"), rows_arg, ops_arg)
     res = fit_rows(rows_arg, ops_arg, lo=lo, hi=hi, base_grid=base, n_stages=R.n_stages,

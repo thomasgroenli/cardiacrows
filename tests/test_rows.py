@@ -68,6 +68,54 @@ def test_power_weights():
     assert ratio > 10
 
 
+def test_mixture_em():
+    """The two-vector EM equals the (n, 2) formulation it replaced."""
+    from cardiacrows.clip import _two_gaussian_em
+    rng = np.random.default_rng(3)
+    p = np.concatenate([rng.normal(-2, 3, 40_000), rng.normal(14, 6, 90_000)]).astype(np.float32)
+    mu = np.array([np.percentile(p, 15), np.percentile(p, 70)]); sg = np.array([3.0, 6.0])
+    pi = np.array([0.3, 0.7])
+    for _ in range(60):
+        g = pi / sg * np.exp(-0.5 * ((p[:, None] - mu) / sg) ** 2)
+        g /= g.sum(1, keepdims=True)
+        pi = g.mean(0); mu = (g * p[:, None]).sum(0) / g.sum(0)
+        sg = np.maximum(np.sqrt((g * (p[:, None] - mu) ** 2).sum(0) / g.sum(0)), 0.5)
+    mu2, sg2, pi2, post = _two_gaussian_em(p)
+    err = max(np.abs(mu2 - mu).max(), np.abs(sg2 - sg).max(), np.abs(pi2 - pi).max())
+    # both posteriors RELATIVELY, down to the tails (1 - r would read 0 there)
+    rel = max(float(np.max(np.abs(post[j] - g[:, j]) / np.maximum(g[:, j], 1e-300))) for j in (0, 1))
+    print(f"  mixture EM: parameters within {err:.1e} of the (n, 2) form, posteriors {rel:.1e} "
+          f"relative (smallest {min(g[:, 0].min(), g[:, 1].min()):.1e})")
+    assert err < 1e-9 and rel < 1e-6
+
+
+def test_system_hash():
+    """Independent of row order and operator numbering; one ulp anywhere changes it."""
+    from vkjet.data import merge_row_sets
+    from cardiacrows.rows import physics_ops, physics_rows, system_hash
+    clip, _ = synthetic_clip()
+    x, s, fi, mask = clip.samples(0.5)
+    d = doppler_rows(x, s, np.ones(len(x)), modulus=clip.modulus)
+    i = itoh_rows(x, s, clip.modulus, np.ones(len(x)), k=6, verbose=False)
+    ops, ids = physics_ops(0.1)
+    p = (physics_rows(x[:500], ids, {"cont": .3, "momr": .3}, 1e3, k=2), ops)
+    rows, ops = merge_row_sets(d, i, p)
+    h = system_hash(rows, ops)
+    rows2, ops2 = merge_row_sets(p, i, d)                     # other operator ids, other order
+    assert system_hash(rows2, ops2) == h, "operator numbering / row order"
+    perm = np.random.default_rng(0).permutation(len(rows))
+    assert system_hash(rows[perm], ops) == h, "row order"
+    assert system_hash(rows, ops, chunk=1000) == h, "chunking"
+    for field, col in (("x", (7, 3)), ("w", 11), ("s", 5), ("c", (9, 2)), ("nyquist", 3), ("k", 600)):
+        r = rows.copy()
+        if field == "k":
+            r["k"][col] += 1
+        else:
+            r[field][col] = np.nextafter(r[field][col], np.float32(np.inf))
+        assert system_hash(r, ops) != h, f"one ulp in {field}"
+    print(f"  system hash: {len(rows):,} rows, order-free, one ulp in any field changes it")
+
+
 if __name__ == "__main__":
-    test_itoh_exact(); test_doppler_rows(); test_power_weights()
+    test_itoh_exact(); test_doppler_rows(); test_power_weights(); test_mixture_em(); test_system_hash()
     print("ROWS OK")

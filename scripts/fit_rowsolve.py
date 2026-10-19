@@ -6,7 +6,7 @@ rowsolve's DESIGN.md, against vkjet on the same rows.
         [--solver rowsolve|vkjet] [--steps 35] [--cg 12] [-k 2] [--video]
 
 The objective is notebooks/fit_invivo_cellquad.ipynb's: the same CardiacSystem,
-built to the same hash. Its (rows, ops) are split by operator, and each family
+the same families and settings. Its (rows, ops) are split by operator, and each family
 becomes one rowsolve.Term:
 - doppler: r = sqrt(w) (v_r - s), the wrapped-Gaussian loss of period
   sqrt(w) m at the system's tau (a weight scales the residual and its period);

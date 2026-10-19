@@ -14,6 +14,52 @@ import numpy as np
 from ._solver import as_reporter
 
 
+def _two_gaussian_em(p, iters=60):
+    """EM for a two-Gaussian mixture on a 1D sample: means from the 15th and
+    70th percentiles, sigmas 3 and 6, shares 0.3 and 0.7, sigma floored at
+    0.5 (a degenerate component must not collapse). Returns (mu, sigma,
+    share, post), post[j] the last E-step's posterior of component j, each
+    computed from the log-odds directly (1 - r would cancel to 0 below 1e-16).
+
+    With two components the posterior is a logistic of the log-likelihood
+    ratio, a quadratic in the sample, and the M-step needs three sums: one
+    exp and a few passes over contiguous float64 vectors per iteration,
+    instead of (n, 2) temporaries reduced along the strided axis (6x on 1.5M
+    samples, posteriors equal to 2e-12). The sums are einsum, not `@`: a BLAS
+    dot wakes OpenBLAS's threads for every call and leaves them spinning
+    through the elementwise passes between (124 s of CPU for a 2 s fit on 64
+    threads)."""
+    p = np.asarray(p, np.float64)            # the sample may be float32; every sum is float64
+    n = len(p)
+    mu = np.array([np.percentile(p, 15), np.percentile(p, 70)])
+    sg = np.array([3.0, 6.0]); pi = np.array([0.3, 0.7])
+    S, S2 = p.sum(), np.einsum("i,i->", p, p)
+    lo = np.empty(n); z = np.empty(n); r = np.empty(n); rp = np.empty(n)
+
+    def logistic(sign, out):                 # 1 / (1 + exp(-sign * lo))
+        np.multiply(lo, -sign, out=z)
+        with np.errstate(over="ignore"):     # exp(+large) = inf: posterior 0, as it should be
+            np.exp(z, out=z)
+        np.add(z, 1.0, out=z)
+        return np.reciprocal(z, out=out)
+
+    for _ in range(iters):
+        # lo = log(pi_1 N_1 / pi_0 N_0) = a + b p + c p^2
+        c = -0.5 * (1 / sg[1] ** 2 - 1 / sg[0] ** 2)
+        b = mu[1] / sg[1] ** 2 - mu[0] / sg[0] ** 2
+        a = (np.log(pi[1] / sg[1]) - np.log(pi[0] / sg[0])
+             - 0.5 * (mu[1] ** 2 / sg[1] ** 2 - mu[0] ** 2 / sg[0] ** 2))
+        np.multiply(p, c, out=lo); lo += b; lo *= p; lo += a
+        logistic(1.0, r)
+        np.multiply(r, p, out=rp)
+        n1, m1, q1 = r.sum(), rp.sum(), np.einsum("i,i->", rp, p)
+        n0, m0, q0 = n - n1, S - m1, S2 - q1
+        pi = np.array([n0, n1]) / n
+        mu = np.array([m0 / n0, m1 / n1])
+        sg = np.maximum(np.sqrt(np.maximum(np.array([q0 / n0, q1 / n1]) - mu ** 2, 0.0)), 0.5)
+    return mu, sg, pi, (logistic(-1.0, np.empty(n)), r)
+
+
 @dataclass
 class Clip:
     tag: str
@@ -145,16 +191,9 @@ class Clip:
         info = dict(N0_dB=10 * np.log10(N0), rho_s=rho_s)
         if mixture:
             pdb = 10.0 * np.log10(np.maximum(snr, 1e-6))
-            mu = np.array([np.percentile(pdb, 15), np.percentile(pdb, 70)])
-            sg = np.array([3.0, 6.0]); pi = np.array([0.3, 0.7])
-            for _ in range(60):
-                g = pi / sg * np.exp(-0.5 * ((pdb[:, None] - mu) / sg) ** 2)
-                g /= g.sum(1, keepdims=True)
-                pi = g.mean(0); mu = (g * pdb[:, None]).sum(0) / g.sum(0)
-                sg = np.sqrt((g * (pdb[:, None] - mu) ** 2).sum(0) / g.sum(0))
-                sg = np.maximum(sg, 0.5)          # dB; a degenerate component must not collapse
+            mu, sg, pi, post = _two_gaussian_em(pdb)
             hi_c = int(np.argmax(mu)); lo_c = 1 - hi_c    # blood = the high-SNR component
-            p_blood = g[:, hi_c]
+            p_blood = post[hi_c]
             w = w * p_blood
             info.update(mix_mu=mu, mix_sigma=sg, mix_share=pi, p_blood=p_blood)
             rep.tag("weights", f"mixture on SNR dB — residual "

@@ -3,6 +3,8 @@ touches the solver: masses, weights and moduli are all row columns.
 """
 from __future__ import annotations
 
+import os
+
 import numpy as np
 
 from ._solver import (OperatorTable, make_rows, data_operator, as_reporter,
@@ -12,6 +14,66 @@ from .frame import frame_payload, CH_VR, CH_I
 
 def wrap(v, m):
     return v - m * np.round(v / m)
+
+
+_SEEDS = (0x9E3779B97F4A7C15, 0xD1B54A32D192ED03)
+
+
+def _mix64(h, t):
+    """splitmix64's finaliser on uint64 h in place (t: scratch of h's size)."""
+    np.right_shift(h, np.uint64(30), out=t); h ^= t; h *= np.uint64(0xBF58476D1CE4E5B9)
+    np.right_shift(h, np.uint64(27), out=t); h ^= t; h *= np.uint64(0x94D049BB133111EB)
+    np.right_shift(h, np.uint64(31), out=t); h ^= t
+
+
+def _fingerprints(r, opw, out):
+    """Two 64-bit fingerprints of each row in r, into out (2, len(r)): the
+    operator's canonical word, then the row's fields as eight words of two
+    float32 each (x; w, s; c; the modulus and k)."""
+    m = len(r)
+    W = np.empty((8, m, 2), np.float32)
+    W[0, :, 0] = r["x"][:, 0]; W[0, :, 1] = r["x"][:, 1]
+    W[1, :, 0] = r["x"][:, 2]; W[1, :, 1] = r["x"][:, 3]
+    W[2, :, 0] = r["w"]; W[2, :, 1] = r["s"]
+    for q in range(4):
+        W[3 + q, :, 0] = r["c"][:, 2 * q]; W[3 + q, :, 1] = r["c"][:, 2 * q + 1]
+    W[7, :, 0] = r["nyquist"]; W[7, :, 1].view(np.int32)[:] = r["k"]
+    words = W.view(np.uint64).reshape(8, m)
+    t = np.empty(m, np.uint64)
+    with np.errstate(over="ignore"):                       # uint64 arithmetic wraps
+        for j, seed in enumerate(_SEEDS):
+            h = out[j]
+            np.bitwise_xor(opw[r["op"]], np.uint64(seed), out=h); _mix64(h, t)
+            for k in range(8):
+                h ^= words[k]; h += np.uint64(k + 1); _mix64(h, t)
+
+
+def system_hash(rows, ops, chunk=1 << 16):
+    """Content hash of the objective a row system states: the rows' every
+    field, each operator by its canonical form (not its id) and the channel
+    count, independent of the order of the rows and of the operator
+    numbering, as vkjet's rows_hash.
+
+    vkjet gets the order independence by sorting the rows, 14 s on the in vivo
+    system's 7.9M rows; here each row gets two 64-bit fingerprints and the
+    two sorted fingerprint lists are hashed: 0.8 s on one thread. The rows go
+    in chunks so a chunk's 18 fingerprint passes stay in cache (1.9 s
+    unchunked; threads over the chunks gain under 0.3 s). Identical rows give
+    identical fingerprints, so ties cannot reorder anything. One ulp in any
+    field of any row changes the hash; the values are not vkjet's (the scheme
+    changed on 2026-10-19)."""
+    import hashlib
+    rows = np.asarray(rows)
+    opw = np.array([int.from_bytes(hashlib.sha256(repr(ops.canonical_key(k)).encode()).digest()[:8],
+                                   "little") for k in range(ops.n_ops)], np.uint64)
+    n = len(rows)
+    H = np.empty((2, n), np.uint64)
+    for lo in range(0, n, chunk):
+        _fingerprints(rows[lo:lo + chunk], opw, H[:, lo:lo + chunk])
+    h = hashlib.sha256(np.sort(H[0]).tobytes())
+    h.update(np.sort(H[1]).tobytes())
+    h.update(f"|n={n}|nch={int(getattr(ops, 'n_channels', 5))}".encode())
+    return h.hexdigest()
 
 
 def doppler_rows(x, s, w, modulus=0.0):
@@ -59,9 +121,13 @@ def itoh_rows(x, s, m, w, k=8, t_scale_mm=0.3, max_frac=0.25, mass=1.0, zone=0.0
     xs = x[:, [0, 1, 3]].copy()
     frame_dt = max(float(np.median(np.diff(np.unique(xs[:, 0])))), 1e-9)
     xs[:, 0] *= t_scale_mm * 1e-3 / frame_dt
-    _, nb = cKDTree(xs).query(xs, k=k + 1)
+    # 16 workers: 0.18 s on 1.5M samples for 2.4 s of CPU; all 64 save 0.09 s for 1 s more
+    _, nb = cKDTree(xs).query(xs, k=k + 1, workers=min(16, os.cpu_count() or 1))
     i = np.repeat(np.arange(n), k); j = nb[:, 1:].reshape(-1)
-    pair = np.unique(np.minimum(i, j).astype(np.int64) * n + np.maximum(i, j))
+    # each unordered pair once, ascending: a sort and a run mask (np.unique's hash
+    # path takes 20x longer on ~12M int64 keys; the result is the same)
+    pair = np.sort(np.minimum(i, j).astype(np.int64) * n + np.maximum(i, j))
+    pair = pair[np.concatenate([[True], pair[1:] != pair[:-1]])]
     i, j = pair // n, pair % n
     dy = wrap(s[j] - s[i], m)
     keep = np.abs(dy) < max_frac * m

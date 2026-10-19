@@ -27,7 +27,7 @@ from vkjet.system import Field, RowSystem, Solve, FitResult      # noqa: E402
 from .clip import Clip
 from .frame import sector_colloc, to_cartesian, polar_residuals
 from .rows import (doppler_rows, itoh_rows, itoh_rows_grid, physics_ops, physics_rows,
-                   bmode_rows, tissue_rows, wrap)
+                   bmode_rows, tissue_rows, wrap, system_hash)
 from .wall import Wall, wall_image_rows, no_penetration_rows, no_slip_rows, noslip_irls_weights
 
 __all__ = ["CardiacField", "CardiacSystem", "CardiacResult", "Solve", "Wall"]
@@ -285,6 +285,14 @@ class CardiacSystem(RowSystem):
     @property
     def doppler(self):
         return next(f for f in self.families if isinstance(f, DopplerFamily))
+
+    @property
+    def hash(self):
+        """The objective's content hash (rows.system_hash), computed once: a
+        built system is static."""
+        if getattr(self, "_hash", None) is None:
+            self._hash = system_hash(self.rows, self.ops)
+        return self._hash
 
     def fit(self, solve=None, init=None, ctx=None):
         r = super().fit(solve, init, ctx)

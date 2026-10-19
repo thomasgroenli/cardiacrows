@@ -24,7 +24,10 @@ solves exactly that system. There is no privileged step before the solve: no unw
 no segmentation, no smoothing, no clutter removal. Everything the reconstruction knows is
 a row family with a mass, and the hash of the built system is the experiment's identity
 (the accepted JA9EJG9O recipe is `0573d532420d4824`, identical whether built through
-`Recipe` or the object API).
+`Recipe` or the object API). That value is vkjet's sorted-row hash. Since 2026-10-19 the
+hash is `rows.system_hash`: per-row fingerprints, sorted and hashed. It keeps the
+independence from row order and operator numbering, takes 0.8 s instead of 14 s on 7.9M
+rows, and is computed once per system. Its values are not comparable with older ones.
 
 The unknown is a `CardiacField`: channels `(v_r, v_θ, −, p, I)` on the fit box
 `(t, x, y=singleton, z)`, resolution given in world units (`cell_xz`, `cell_t`) and rounded
