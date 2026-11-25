@@ -230,8 +230,9 @@ class NoPenetrationFamily:
 
 
 class NoSlipFamily:
-    """t . u = 0 at the wall points, mass x the reference weight, optionally
-    IRLS-weighted per record by an own-fit tangential speed (`u_t`)."""
+    """t . u = v_t (the wall's tangential speed; 0 for a rigid wall) at the
+    wall points, mass x the reference weight, optionally IRLS-weighted per
+    record by an own-fit tangential speed (`u_t`)."""
 
     def __init__(self, wall: Wall, mass=1.0, u_t=None, name="no-slip"):
         self.wall = wall; self.mass = mass; self.u_t = u_t; self.name = name

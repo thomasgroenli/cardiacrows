@@ -8,8 +8,9 @@ the surface's normal speed (0 for a rigid phantom). Three row families read it:
                   the flow by the optical-flow rows (physics_ops "of")
   no-penetration  n . u = v_n at the surface points (a Doppler row whose
                   covector is the wall normal expressed in the frame)
-  no-slip         t . u = 0 at the surface points; the target is really
-                  0 +- the sub-grid shear, so the validated form weights each
+  no-slip         t . u = v_t at the surface points (the surface's own
+                  tangential speed, 0 for a rigid wall); the target is really
+                  v_t +- the sub-grid shear, so the validated form weights each
                   record by an own-fit shear scale (IRLS), never uniformly
 
 Indicator forms (the in vitro finding, 2026-08-28): a flat-top band has
@@ -41,12 +42,16 @@ class Wall:
     n: np.ndarray            # (n, 2) in-plane unit normals (x, z); zero where degenerate
     v_n: np.ndarray          # (n,) normal speed of the surface (m/s), 0 for a rigid wall
     period: float = 0.0      # > 0: t is modulo this period
+    v_t: np.ndarray = None   # (n,) tangential speed along `tangents` (m/s); None: 0, a rigid wall
 
     def __post_init__(self):
         self.x = np.ascontiguousarray(self.x, np.float32)
         self.n = np.ascontiguousarray(self.n, np.float32)
         self.v_n = np.ascontiguousarray(self.v_n, np.float32)
+        self.v_t = (np.zeros(len(self.x), np.float32) if self.v_t is None
+                    else np.ascontiguousarray(self.v_t, np.float32))
         assert self.x.shape == (len(self.n), 4) and self.n.shape[1] == 2 and len(self.v_n) == len(self.x)
+        assert len(self.v_t) == len(self.x)
 
     @property
     def times(self):
@@ -59,12 +64,16 @@ class Wall:
 
     # ---------------------------------------------------------------- loaders --
     @staticmethod
-    def from_records(x, n, v_n=0.0, period=0.0):
+    def from_records(x, n, v_n=0.0, period=0.0, v_t=0.0):
+        """Surface points x (n, 4), in-plane normals n (normalised here; zero
+        marks a record without one), normal and tangential speeds (v_t along
+        t = (-n_z, n_x))."""
         n = np.asarray(n, np.float64)
         nn = np.linalg.norm(n, axis=1, keepdims=True)
         n = np.where(nn > 1e-9, n / np.maximum(nn, 1e-9), 0.0)
         v_n = np.broadcast_to(np.asarray(v_n, np.float32), (len(x),))
-        return Wall(np.asarray(x, np.float32), n, v_n, period)
+        v_t = np.broadcast_to(np.asarray(v_t, np.float32), (len(x),))
+        return Wall(np.asarray(x, np.float32), n, v_n, period, v_t)
 
     @staticmethod
     def from_reg_data(path, clip, period=1.0):
@@ -197,15 +206,16 @@ def no_penetration_rows(wall: Wall, w):
 
 
 def no_slip_rows(wall: Wall, w):
-    """t . u = 0 at the valid wall records, weight w (scalar or per valid
-    record). Pass `noslip_irls_weights(...)` for the validated form."""
+    """t . u = v_t (the wall's tangential speed) at the valid wall records,
+    weight w (scalar or per valid record). Pass `noslip_irls_weights(...)` for
+    the validated form."""
     ok = wall.valid
     tr, tt = wall.frame_components(wall.tangents[ok], ok)
     n = int(ok.sum())
     c = np.zeros((n, 5), np.float32); c[:, CH_VR] = tr; c[:, CH_VT] = tt
     ops, did = data_operator(None)
     w = np.broadcast_to(np.asarray(w, np.float32), (n,))
-    return make_rows(wall.x[ok], np.full(n, did, np.int32), w, np.zeros(n, np.float32), c), ops
+    return make_rows(wall.x[ok], np.full(n, did, np.int32), w, wall.v_t[ok], c), ops
 
 
 def noslip_irls_weights(u_t, floor_pct=10.0):

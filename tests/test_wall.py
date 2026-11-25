@@ -77,6 +77,25 @@ class TestWallRows(unittest.TestCase):
         v_n_true = speed * rad[:, 1]                                                  # n . (0, speed)
         self.assertLess(np.median(np.abs(w.v_n[k] - v_n_true)), 0.03)
 
+    def test_moving_wall_targets(self):
+        """A moving wall's rows target its own speeds: no-penetration n . u = v_n,
+        no-slip t . u = v_t (t = (-n_z, n_x)); a record without a normal is left
+        out; v_t defaults to 0, the rigid wall."""
+        rng = np.random.default_rng(3)
+        n = 50
+        x = np.column_stack([rng.uniform(0, 1, n), rng.uniform(-0.03, 0.03, n), np.zeros(n),
+                             rng.uniform(0.02, 0.09, n)])
+        nn = rng.normal(0, 1, (n, 2)); nn[7] = 0.0
+        v_n, v_t = rng.normal(0, 0.05, n), rng.normal(0, 0.05, n)
+        wall = Wall.from_records(x, nn, v_n, v_t=v_t)
+        ok = np.ones(n, bool); ok[7] = False
+        rows, _ = no_penetration_rows(wall, 1.0)
+        np.testing.assert_allclose(rows["s"], v_n[ok], rtol=1e-6)
+        rows, _ = no_slip_rows(wall, 1.0)
+        np.testing.assert_allclose(rows["s"], v_t[ok], rtol=1e-6)
+        rows, _ = no_slip_rows(Wall.from_records(x, nn, v_n), 1.0)
+        self.assertTrue((rows["s"] == 0).all())
+
     def test_irls_weights(self):
         u_t = np.array([0.01, 0.02, 0.05, 0.5, 1.0])
         k = noslip_irls_weights(u_t, floor_pct=0.0)
