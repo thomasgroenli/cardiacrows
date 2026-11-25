@@ -1,10 +1,10 @@
 """scripts/fit_rowsolve.py states a row system as rowsolve Terms; the terms
 must BE the rows. On synthetic rows from this package's own builders and
 random coefficients, against vkjet's row oracle (r = <L, J> + J'QJ - s, loss
-1/2 w r^2, wrapped rows w x wrapped_half_sq less its value at 0):
-- k = 0 (nodes are the points): every residual, and the loss;
-- k = 2: each node in its row's cell, k per row, at w/k with the frame at the
-  node: the loss.
+1/2 w r^2, wrapped rows w x wrapped_half_sq less its value at 0): every
+residual, and the loss. Physics and optical-flow rows are explicit points (a
+quadrature is its nodes as rows, tests/test_quadrature.py), so each term is at
+its rows' points.
 Needs vkjet, gsvk and rowsolve; GPU $GSVK_TEST_DEVICE (default 0)."""
 import os
 import sys
@@ -22,7 +22,7 @@ import rowsolve                                                           # noqa
 from vkjet.data import merge_row_sets, make_rows, data_operator           # noqa: E402
 from vkjet.eqrow import row_residuals_oracle, wrapped_half_sq             # noqa: E402
 from cardiacrows.rows import doppler_rows, itoh_rows, physics_ops, physics_rows  # noqa: E402
-from cardiacrows.frame import frame_payload, sector_colloc                # noqa: E402
+from cardiacrows.frame import sector_colloc                               # noqa: E402
 
 LO, HI, GRID = np.array([0.0, -0.045, 0.0]), np.array([1.0, 0.04, 0.1]), (5, 6, 7)
 LH, NU, M, TAU = 0.1, 1e-3, 1.17, 0.1
@@ -34,7 +34,7 @@ def _points(n, seed):
                          -0.5, 0.39, 0.01, 0.099, seed=seed)
 
 
-def _system(k, n=3000):
+def _system(n=3000):
     """Every family the recipe has, from the builders the recipe uses."""
     rng = np.random.default_rng(5)
     xd = _points(n, 1).astype(np.float64)
@@ -45,9 +45,14 @@ def _system(k, n=3000):
     sets.append((make_rows(_points(n, 2), np.full(n, did, np.int32),
                            rng.uniform(0.5, 1.5, n).astype(np.float32),
                            rng.uniform(0, 1, n).astype(np.float32), c), ops_b))
+    cw = np.zeros((n, 5), np.float32)                     # wall rows: a covector on (v_r, v_theta)
+    cw[:, :2] = rng.normal(0, 1, (n, 2)) / np.sqrt(2)
+    sets.append((make_rows(_points(n, 5), np.full(n, did, np.int32),
+                           rng.uniform(0.5, 1.5, n).astype(np.float32),
+                           rng.uniform(-0.1, 0.1, n).astype(np.float32), cw), ops_b))
     ops, ids = physics_ops(LH, NU)
-    sets.append((physics_rows(_points(n, 3), ids, {"cont": .3, "momr": .4, "momt": .5}, 1e3, k=k), ops))
-    sets.append((physics_rows(_points(n, 4), ids, {"of": 1.0}, 1e3, k=k), ops))
+    sets.append((physics_rows(_points(n, 3), ids, {"cont": .3, "momr": .4, "momt": .5}, 1e3), ops))
+    sets.append((physics_rows(_points(n, 4), ids, {"of": 1.0}, 1e3), ops))
     rows, ops = merge_row_sets(*sets)
     return types.SimpleNamespace(build=lambda verbose=False: (rows, ops), tau=TAU,
                                  field=types.SimpleNamespace(Lh=LH),
@@ -83,17 +88,19 @@ class TestRowsolveTerms(unittest.TestCase):
         return row_residuals_oracle(self.jet(x3), ops, rows["op"], rows["w"], rows["s"], pay)
 
     def fit(self, system):
-        ts = F.terms(system, self.field, LO, HI, GRID)
+        ts = F.terms(system)
         return ts, rowsolve.Fit(self.C, [t.bind(self.field.space, self.dev) for t in ts])
 
-    def test_k0_residuals_and_loss(self):
-        system = _system(k=0)
+    def test_residuals_and_loss(self):
+        system = _system()
         rows, ops = system.build()
         ts, fit = self.fit(system)
         got = dict(zip([t.name for t in ts], fit.residuals()))
         by = {name: rows[rows["op"] == i] for i, name in enumerate(ops.names)}
         data = by["data"]
-        cases = [("doppler", data[data["nyquist"] > 0], 0), ("b-mode", data[data["nyquist"] == 0], 0),
+        bm = (data["nyquist"] == 0) & (data["c"][:, 4] == 1)
+        cases = [("doppler", data[data["nyquist"] > 0], 0), ("b-mode", data[bm], 0),
+                 ("wall", data[(data["nyquist"] == 0) & ~bm], 0),
                  ("itoh", by["itoh-vr"], 0), ("physics", by["continuity-polar"], 0),
                  ("physics", by["ns-polar-r"], 1), ("physics", by["ns-polar-theta"], 2),
                  ("optical-flow", by["optical-flow-polar"], 0)]
@@ -108,33 +115,6 @@ class TestRowsolveTerms(unittest.TestCase):
                                                - wrapped_half_sq(0 * ref, M, TAU))))
             else:
                 loss += float(np.sum(0.5 * r["w"] * ref ** 2))
-        self.assertLess(abs(fit.loss() - loss) / loss, 1e-6)
-
-    def test_k2_nodes_and_loss(self):
-        system = _system(k=2)
-        rows, ops = system.build()
-        ts, fit = self.fit(system)
-        T = {t.name: t for t in ts}
-        h = (HI - LO) / np.array(GRID)
-        loss = 0.0
-        for name, keys in (("physics", ("continuity-polar", "ns-polar-r", "ns-polar-theta")),
-                           ("optical-flow", ("optical-flow-polar",))):
-            t = T[name]
-            for key in keys:
-                r = rows[rows["op"] == ops.names.index(key)]
-                cell = np.floor((r["x"][:, F.TXZ] - LO) / h)
-                node_cell = np.floor((t.x - LO) / h).reshape(len(r), 2, 3)
-                self.assertTrue((node_cell == cell[:, None, :]).all(), f"{name}: a node off its cell")
-                rk = np.repeat(r, 2)                       # each row's two nodes, w / 2 each
-                x4 = np.insert(t.x, 2, 0.0, axis=1)
-                pay = frame_payload(x4)                    # the frame at the node
-                ref = self.oracle(rk, ops, x3=t.x, pay=pay)
-                loss += float(np.sum(0.25 * rk["w"] * ref ** 2))
-        for r in (rows[rows["nyquist"] > 0],):
-            ref = self.oracle(r, ops)
-            loss += float(np.sum(r["w"] * (wrapped_half_sq(ref, M, TAU) - wrapped_half_sq(0 * ref, M, TAU))))
-        rest = rows[(rows["nyquist"] == 0) & (rows["k"] == 0)]
-        loss += float(np.sum(0.5 * rest["w"] * self.oracle(rest, ops) ** 2))
         self.assertLess(abs(fit.loss() - loss) / loss, 1e-6)
 
 
