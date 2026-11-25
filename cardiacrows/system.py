@@ -6,14 +6,17 @@ methods, and a CardiacResult that evaluates, diagnoses and renders.
     system = CardiacSystem(field)
     system.add_doppler(clip, coh_min=0.5, weights="mixture", wrap=True, tau=0.10)
     system.add_itoh(clip, mass=20, graph="grid")
-    system.add_continuity(mass=0.3, n_colloc=200_000, k=2)
-    system.add_momentum(mass=0.3, nu=1e-3, n_colloc=200_000, k=2)
+    q = Quadrature(k=2, seed=1)                  # k nodes in every sector cell
+    system.add_continuity(mass=0.3, at=q)
+    system.add_momentum(mass=0.3, nu=1e-3, at=q)
     print(system.summary())
     res = system.fit(Solve(steps=50, gpu=1))
     res.branch_panel([20, 21], out_png="branches.png"); res.video("vectors.mp4")
 
 Masses are in the accepted convention: x the total Doppler weight, spread over
-the family's collocation points. The system is static; its hash is the
+the family's points. A physics or optical-flow family's points are ``at``:
+a Quadrature (k nodes in every cell over the sector, expanded when the rows
+are built) or explicit (n, 4) points, one row each. The system is static; its hash is the
 experiment. The solve is a Solve (vkjet.system): steps, CG, BPX, stopping.
 """
 from __future__ import annotations
@@ -25,7 +28,7 @@ import numpy as np
 from ._solver import Context, ApplyForward
 from vkjet.system import Field, RowSystem, Solve, FitResult      # noqa: E402
 from .clip import Clip
-from .frame import sector_colloc, to_cartesian, polar_residuals
+from .frame import Quadrature, points_at, sector_colloc, to_cartesian, polar_residuals
 from .rows import (doppler_rows, itoh_rows, itoh_rows_grid, physics_ops, physics_rows,
                    bmode_rows, tissue_rows, wrap, system_hash)
 from .wall import Wall, wall_image_rows, no_penetration_rows, no_slip_rows, noslip_irls_weights
@@ -107,28 +110,31 @@ class ItohFamily:
         return f"graph={self.graph}, mass={self.mass:g}, max_frac={self.max_frac:g}, w_min={self.w_min:g}"
 
 
+def _at(at, n):
+    return (f"{n:,} nodes, {at}" if isinstance(at, Quadrature) else f"{n:,} explicit points")
+
+
 class _PhysicsFamily:
-    """One polar physics operator family at its own collocation draw."""
+    """One polar physics operator family at its points ``at``: a Quadrature
+    or explicit (n, 4) points, one row each."""
     key = None
 
-    def __init__(self, mass, n_colloc=200_000, k=2, nu=1e-3, seed=1, name=None):
-        self.mass = mass; self.n_colloc = n_colloc; self.k = int(k); self.nu = nu; self.seed = seed
+    def __init__(self, mass, *, at, nu=1e-3, name=None):
+        self.mass = mass; self.at = at; self.nu = nu; self.n = None
         self.name = name or self.key
 
     def build(self, system):
         f = system.field
         ops, ids = physics_ops(f.Lh, self.nu)
-        az0, az1, r_min, r_max = f.sector
-        P = sector_colloc(self.n_colloc, np.array([0.0, f.lo[1], f.lo[2], f.lo[3]]),
-                          np.array([f.t_span, f.hi[1], f.hi[2], f.hi[3]]), az0, az1, r_min, r_max, seed=self.seed)
+        P = points_at(self.at, f)
+        self.n = len(P)
         masses = {k: 0.0 for k in ids}
         for k in self.keys:
             masses[k] = self.mass
-        return physics_rows(P, ids, masses, system.reference_weight, k=self.k), ops
+        return physics_rows(P, ids, masses, system.reference_weight), ops
 
     def describe(self):
-        return (f"mass={self.mass:g} x Doppler weight over {self.n_colloc:,} points, "
-                f"{self.k} quadrature node(s)/cell")
+        return f"mass={self.mass:g} x Doppler weight over " + _at(self.at, self.n)
 
 
 class ContinuityFamily(_PhysicsFamily):
@@ -145,10 +151,9 @@ class MomentumFamily(_PhysicsFamily):
 class OpticalFlowFamily:
     """The B-mode as image rows on channel I plus optical-flow rows coupling I to the flow."""
 
-    def __init__(self, clip, mass=0.05, image_weight=1.0, sub=5, n_colloc=200_000, k=2, seed=2,
-                 name="optical-flow"):
+    def __init__(self, clip, mass=0.05, image_weight=1.0, sub=5, *, at, name="optical-flow"):
         self.clip = clip; self.mass = mass; self.image_weight = image_weight; self.sub = sub
-        self.n_colloc = n_colloc; self.k = int(k); self.seed = seed; self.name = name
+        self.at = at; self.n = None; self.name = name
 
     def build(self, system):
         f = system.field
@@ -156,14 +161,14 @@ class OpticalFlowFamily:
         brows, bops = bmode_rows(self.clip, f.t0, f.t_span, float(f.hi[3]), sub=self.sub,
                                  weight=self.image_weight, period=f.period)
         ops, ids = physics_ops(f.Lh, 1e-3)
-        az0, az1, r_min, r_max = f.sector
-        P = sector_colloc(self.n_colloc, np.array([0.0, f.lo[1], f.lo[2], f.lo[3]]),
-                          np.array([f.t_span, f.hi[1], f.hi[2], f.hi[3]]), az0, az1, r_min, r_max, seed=self.seed)
-        orows = physics_rows(P, ids, {"of": self.mass}, system.reference_weight, k=self.k)
+        P = points_at(self.at, f)
+        self.n = len(P)
+        orows = physics_rows(P, ids, {"of": self.mass}, system.reference_weight)
         return merge_row_sets((brows, bops), (orows, ops))
 
     def describe(self):
-        return f"image weight {self.image_weight:g} (sub {self.sub}), OF mass={self.mass:g}"
+        return (f"image weight {self.image_weight:g} (sub {self.sub}), OF mass={self.mass:g} over "
+                + _at(self.at, self.n))
 
 
 class TissueFamily:

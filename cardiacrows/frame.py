@@ -60,6 +60,77 @@ def sector_colloc(n, lo, hi, az0, az1, rmin, rmax, seed=0):
     return np.stack([t, P[:, 0], np.zeros(n), P[:, 1]], 1).astype(np.float32)
 
 
+def sector_quadrature(lo, hi, grid, t_span, sector, k, seed=0):
+    """Explicit quadrature nodes of the imaged wedge over [0, t_span): ``k``
+    nodes in every cell of the (t, x, y, z) grid ``grid`` on [lo, hi] (y a
+    singleton, the nodes at y = 0), a Latin hypercube in each cell (on t, x
+    and z the cell is cut into k strata and each node takes a different
+    one), and the nodes outside the wedge ``sector`` = (az0, az1, r_min,
+    r_max) or past t_span dropped: a cell the wedge or the span cuts keeps
+    the nodes inside it. Cell-major, t slowest, then x, z. (n, 4) float32."""
+    lo, hi = np.asarray(lo, np.float64), np.asarray(hi, np.float64)
+    nt, nx, ny, nz = (int(g) for g in grid)
+    if ny != 1:
+        raise ValueError(f"sector_quadrature: y must be a singleton, grid {tuple(grid)}")
+    k = int(k)
+    if k < 1:
+        raise ValueError(f"sector_quadrature: k must be at least 1, got {k}")
+    az0, az1, r_min, r_max = (float(v) for v in sector)
+    h = (hi - lo) / np.array([nt, nx, ny, nz], np.float64)
+    rng = np.random.default_rng(seed)
+    n_t = min(nt, int(np.ceil((t_span - lo[0]) / h[0])))          # time cells that start before t_span
+    ix, iz = np.meshgrid(np.arange(nx), np.arange(nz), indexing="ij")
+    ix, iz = ix.ravel(), iz.ravel()
+    out = []
+    for it in range(n_t):                                         # one time slice of cells at a time
+        m = len(ix)
+        idx = np.stack([np.full(m, it), ix, iz], 1).astype(np.float64)
+        q = np.empty((m, k, 3))
+        for a in range(3):
+            strata = np.argsort(rng.random((m, k)), axis=1)        # a permutation of the k strata
+            q[:, :, a] = idx[:, None, a] + (strata + rng.random((m, k))) / k
+        q = q.reshape(-1, 3)
+        t = lo[0] + q[:, 0] * h[0]
+        x = lo[1] + q[:, 1] * h[1]
+        z = lo[3] + q[:, 2] * h[3]
+        r, ang = np.hypot(x, z), np.arctan2(x, z)
+        keep = (t < t_span) & (r > r_min) & (r < r_max) & (ang > az0) & (ang < az1)
+        out.append(np.stack([t[keep], x[keep], np.zeros(int(keep.sum())), z[keep]], 1))
+    return np.concatenate(out).astype(np.float32) if out else np.zeros((0, 4), np.float32)
+
+
+class Quadrature:
+    """``at=`` of the physics and optical-flow families: ``k`` nodes in every
+    cell of the row system's field over the imaged sector and the clip's
+    span (sector_quadrature), a Latin hypercube drawn from ``seed``. Expanded
+    into explicit points when the rows are built, so every solver reads the
+    same nodes; each node is one row."""
+
+    def __init__(self, k=2, seed=1):
+        self.k, self.seed = int(k), int(seed)
+        if self.k < 1:
+            raise ValueError(f"Quadrature: k must be at least 1, got {self.k}")
+
+    def points(self, field):
+        return sector_quadrature(field.lo, field.hi, field.grid, field.t_span, field.sector,
+                                 self.k, self.seed)
+
+    def __repr__(self):
+        return f"Quadrature(k={self.k}, seed={self.seed})"
+
+
+def points_at(at, field):
+    """A family's points: a Quadrature expanded on ``field``, or explicit
+    (n, 4) points (t, x, y, z) as given."""
+    if isinstance(at, Quadrature):
+        return at.points(field)
+    P = np.asarray(at, np.float32)
+    if P.ndim != 2 or P.shape[1] != 4 or len(P) == 0:
+        raise ValueError(f"at: a Quadrature or explicit (n, 4) points (t, x, y, z), got shape "
+                         f"{P.shape}")
+    return P
+
+
 def polar_residuals(J, P, nu_eff):
     """numpy oracle of the physics rows, UNSCALED (1/s, m/s^2), from a jet
     J (n, 15, nch) at points P. `nu_eff` is the viscosity as the rows carry

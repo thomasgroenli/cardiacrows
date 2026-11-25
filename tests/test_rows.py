@@ -98,7 +98,7 @@ def test_system_hash():
     d = doppler_rows(x, s, np.ones(len(x)), modulus=clip.modulus)
     i = itoh_rows(x, s, clip.modulus, np.ones(len(x)), k=6, verbose=False)
     ops, ids = physics_ops(0.1)
-    p = (physics_rows(x[:500], ids, {"cont": .3, "momr": .3}, 1e3, k=2), ops)
+    p = (physics_rows(x[:500], ids, {"cont": .3, "momr": .3}, 1e3), ops)
     rows, ops = merge_row_sets(d, i, p)
     h = system_hash(rows, ops)
     rows2, ops2 = merge_row_sets(p, i, d)                     # other operator ids, other order

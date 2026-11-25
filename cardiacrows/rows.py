@@ -199,18 +199,13 @@ def physics_ops(Lh, nu=1e-3):
     return ops, ids
 
 
-def physics_rows(P, ids, masses, total_weight, k=0):
-    """Physics rows at collocation points P (n, 4): one row per point per
-    family in `masses` ({"cont": .3, "momr": .3, ...}; 0 = off), each family
-    carrying mass x total_weight spread over the points. Same payload for
-    every family at a point (the frame).
-
-    `k` > 0 makes each row a K-point QUADRATURE of the cell its point falls
-    in, instead of a point: a physics row asserts the equation over a region
-    of the domain, and a single fixed point gets overfitted. The nodes are
-    deterministic, so the objective does not move between steps and nothing
-    has to be redrawn. (The payload is the frame at the row's own point, not
-    at each node: sub-cell variation of 1/r and the angles is negligible.)"""
+def physics_rows(P, ids, masses, total_weight):
+    """Physics rows at explicit points P (n, 4): one row per point per family
+    in `masses` ({"cont": .3, "momr": .3, ...}; 0 = off), each family
+    carrying mass x total_weight spread evenly over the points, with the frame
+    at the point as payload. A quadrature of the domain is its nodes as the
+    points (frame.sector_quadrature: k nodes in every cell), so a row asserts
+    the equation over its cell's share and a fixed point is not overfitted."""
     n = len(P)
     pay = frame_payload(P)
     parts = []
@@ -219,7 +214,7 @@ def physics_rows(P, ids, masses, total_weight, k=0):
             continue
         w = np.full(n, mass * total_weight / n, np.float32)
         parts.append(make_rows(P, np.full(n, ids[fam], np.int32), w,
-                               np.zeros(n, np.float32), pay, k=int(k)))
+                               np.zeros(n, np.float32), pay))
     return np.concatenate(parts) if parts else None
 
 

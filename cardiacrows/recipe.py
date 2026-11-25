@@ -18,7 +18,7 @@ import numpy as np
 from ._solver import (Context, Axes, ApplyForward, gather_fields_jet, fit_rows,
                       merge_row_sets, save_rows, load_rows, SLOT_VAL,
                       as_reporter)
-from .frame import sector_colloc, polar_residuals
+from .frame import sector_colloc, sector_quadrature, polar_residuals
 from .rows import (doppler_rows, itoh_rows, itoh_rows_grid, physics_ops, physics_rows, bmode_rows,
                    tissue_rows, wrap, system_hash)
 
@@ -42,15 +42,14 @@ class Recipe:
     itoh_zone: float = 0.0        # keep pairs only where max(|s_i|,|s_j|) > zone * vNyq (0 = all). RETRACTED as a
                                   # default: a reading of .2 vNyq can be any |v| in (vNyq, 3 vNyq)
     itoh_wmin: float = 0.1        # drop pairs with min(w_i, w_j) < wmin * median weight (0 = none)
-    # physics rows (mass x total Doppler weight, over n_colloc points per draw)
+    # physics rows (mass x total Doppler weight, spread over the quadrature's nodes)
     cont: float = 0.3
     mom: float = 0.3
     of: float = 0.0
     nu: float = 1e-3              # effective viscosity nu * Lh (flow5 convention)
-    n_colloc: int = 200_000
-    colloc_k: int = 2             # quadrature nodes per physics row, inside its own cell
-                                  # (0 = a point row; a fixed point overfits)
-    redraw: bool = False          # re-author the collocation set at every resample
+    quad_k: int = 2               # quadrature nodes in every cell over the sector, a Latin
+                                  # hypercube; each node is a physics row (frame.sector_quadrature)
+    redraw: bool = False          # redraw the quadrature's nodes at every resample
     resample_every: int = 0       # steps between re-authoring (0 = one static row system);
                                   # needed only by redraw=True or a mass schedule
     tissue: float = 0.0           # > 0: STATIC-tissue rows (v = 0) at not-blood samples, weight tissue x (1 - p_blood)
@@ -142,9 +141,9 @@ def fit(clip, recipe: Recipe = None, out=None, gpu=0, ctx=None, verbose=True, sa
     _prows = [None]
 
     def phys(seed):
-        P = sector_colloc(R.n_colloc, tlo, thi, clip.az.min(), clip.az.max(), 0.01,
-                          float(hi[3]), seed=seed)
-        return physics_rows(P, pid, masses, n_w, k=R.colloc_k)
+        P = sector_quadrature(lo, hi, grids[-1], t_span,
+                              (clip.az.min(), clip.az.max(), 0.01, float(hi[3])), R.quad_k, seed)
+        return physics_rows(P, pid, masses, n_w)
 
     def rows_for(grid):
         _draw[0] += 1
@@ -189,9 +188,7 @@ def fit(clip, recipe: Recipe = None, out=None, gpu=0, ctx=None, verbose=True, sa
                     f"{1e3*cells[1]:.2f} mm (x), {1e3*cells[3]:.2f} mm (z); "
                     f"{int(np.prod(grids[-1]))*5:,} coefficients")
     rep.tag("physics", f"{[(k, v) for k, v in masses.items() if v > 0]} x total weight "
-                       f"{n_w:,.0f} over {R.n_colloc:,} points"
-                       + (f", {R.colloc_k} quadrature nodes/cell" if R.colloc_k > 0
-                          else ", point rows")
+                       f"{n_w:,.0f} over {R.quad_k} quadrature nodes in every sector cell"
                        + (", redrawn" if R.redraw else ", fixed")
                        + f"; BPX cold, {R.steps} steps, cg {R.cg_iters}, tau {R.tau:g}"
                        + (f", Itoh mass {R.itoh_w0:g} -> {R.itoh_w:g}" if R.wrap else ""))
