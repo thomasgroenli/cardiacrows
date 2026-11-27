@@ -1,8 +1,8 @@
 """The rows' programs on the polar grid: the physics, read through the grid's
 Jacobian factors, against the same equations evaluated in world coordinates
-(analytic derivatives of known fields); the Doppler and no-penetration
-residuals; the wrapped loss's period. Host only (programs evaluated on
-numbers)."""
+(analytic derivatives of known fields); the Doppler, no-penetration and
+censored residuals; the wrapped loss's period; the stopband loss's dead
+zones. Host only (programs evaluated on numbers)."""
 
 from __future__ import annotations
 
@@ -116,6 +116,30 @@ class Data(unittest.TestCase):
         rho = P.WRAPPED(r, [], k)
         np.testing.assert_allclose(rho[:3], 0.0, atol=1e-12)
         self.assertGreater(rho[3], 0.0)
+
+    def test_censored(self):
+        """The censored residual is b·v along the beam, in units of U."""
+        th = np.array([0.0, 0.5, -0.3])
+        b = Polar.beam(th)
+        v = np.array([[0.2, -0.1, 0.4], [0.5, 0.3, -0.2]])
+        r = P.CENSORED([v], [b[:, 0], b[:, 1]], {'U': 2.0})[0]
+        np.testing.assert_allclose(r, (b[:, 0] * v[0] + b[:, 1] * v[1]) / 2.0)
+
+    def test_stopband(self):
+        """In units of vNyq (m = 2): zero within the cut of every multiple of
+        2 vNyq, ½(|wrap| − cut)² between; above vNyq the descent direction
+        is up, toward the next dead zone, not toward zero."""
+        k = {'m': 2.0, 'cut': 0.27}
+        r = np.array([0.2, 0.6, 1.4, 1.8, 2.0, -1.4, 4.1, 0.27])
+        rho = P.STOPBAND(r, [], k)
+        want = 0.5 * np.array([0.0, 0.33, 0.33, 0.0, 0.0, 0.33, 0.0, 0.0]) ** 2
+        np.testing.assert_allclose(rho, want, atol=1e-12)
+        h = 1e-6
+        slope = (P.STOPBAND(r + h, [], k) - P.STOPBAND(r - h, [], k)) / (2 * h)
+        np.testing.assert_allclose(slope[[1, 2, 5]], [0.33, -0.33, 0.33], atol=1e-6)
+        self.assertEqual(P.STOPBAND(r, [], {'m': 2.0, 'cut': 0.0})[4], 0.0)    # no dead zone
+        np.testing.assert_allclose(P.STOPBAND(np.array([0.5]), [], {'m': 2.0, 'cut': 0.0}),
+                                   [0.125])
 
 
 if __name__ == '__main__':

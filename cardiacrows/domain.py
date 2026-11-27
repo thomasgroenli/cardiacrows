@@ -101,12 +101,12 @@ class Domain:
     def boundary(self, dt: float):
         """Wall records every ``dt`` s over t_range: (t, x, z) positions, outward
         normals, the wall's velocity, and the boundary length each record
-        stands for (half the distance to its neighbours along the curve)."""
+        stands for (half the distance to its neighbours along the closed curve)."""
         ts, xs, ns, vs, ds = [], [], [], [], []
         for t in np.arange(self.t_range[0], self.t_range[1] + 1e-9, dt):
             P, N, V, M = self.at(t)
-            seg = np.linalg.norm(np.diff(P, axis=0), axis=1)
-            d = 0.5 * (np.concatenate([[0.0], seg]) + np.concatenate([seg, [0.0]]))
+            seg = np.linalg.norm(np.roll(P, -1, axis=0) - P, axis=1)    # point i to i + 1, last to first
+            d = 0.5 * (seg + np.roll(seg, 1))
             ts.append(np.full(int(M.sum()), t))
             xs.append(P[M])
             ns.append(N[M])

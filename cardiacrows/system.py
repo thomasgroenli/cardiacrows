@@ -5,6 +5,7 @@ in, a rowsolve.RowSystem out.
     colloc = from_boundary(domain, n)
     system = System(space)
     system.add_doppler(scale, clip)
+    system.add_censored(scale, clip, domain, cut)
     system.add_physics(colloc, continuity=..., momentum=..., nu=...)
     system.add_no_penetration(scale, domain)
     rows = system.row_system()            # or system.numpy(): its arrays
@@ -115,6 +116,29 @@ class System:
         return self._add(rowsolve.Term('doppler', g, prog.DOPPLER, payload=np.column_stack([s, b]),
                                        loss=prog.WRAPPED, consts=consts,
                                        weight=(float(scale) * dmu * q)[:, None]))
+
+    def add_censored(self, scale: float, clip, domain, cut: float, coh_min: float = 0.5,
+                     snr_db: float = 3.0) -> rowsolve.Term:
+        """Censored rows at the clip's censored samples inside the domain
+        (Clip.censored: no reading, power below snr_db over the noise floor):
+        the flow the clutter filter removed. The residual is (b·v)/U with
+        the stopband loss: zero while the aliased velocity along the beam is
+        within ``cut`` × vNyq of a multiple of 2 vNyq (``cut`` a fraction
+        of vNyq, in [0, 1)). q = 1, there is no reading to be precise about;
+        Δμ the scan cell's measure, as Doppler's. coh_min should be
+        add_doppler's, so that no sample is both a reading and censored."""
+        cut = float(cut)
+        if not 0.0 <= cut < 1.0:
+            raise ValueError(f'add_censored: cut is a fraction of vNyq in [0, 1), got {cut}')
+        g, _ = clip.censored(coh_min, snr_db)
+        w = self.grid.to_world(g[:, 0], g[:, 1], g[:, 2])
+        g = g[domain.inside(w[:, 0], w[:, 1], w[:, 2])]
+        dt, dr, dth = clip.cell
+        dmu = dt * dr * dth / (prog.L * self.T)
+        consts = {'U': prog.U, 'm': clip.modulus / prog.U, 'cut': cut}
+        return self._add(rowsolve.Term('censored', g, prog.CENSORED, payload=self.grid.beam(g[:, 2]),
+                                       loss=prog.STOPBAND, consts=consts,
+                                       weight=float(scale) * dmu))
 
     def _physics_payload(self, colloc: Collocation) -> np.ndarray:
         return self.grid.factors(colloc.points[:, 1], colloc.points[:, 2])

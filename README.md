@@ -17,7 +17,8 @@ space = polar_space((0, clip.t_span), r_range, theta_range, cells)   # the scan'
 
 system = System(space)
 system.add_doppler(1.0, clip)                                # wrapped Doppler, quality-weighted
-system.add_physics(from_boundary(domain, n), continuity=0.03, momentum=0.03, nu=9.1e-5)
+system.add_censored(0.6, clip, domain, cut=0.27)             # no reading: in the stopband, ±0.27 vNyq
+system.add_physics(from_boundary(domain, n), continuity=0.03, momentum=0.0003, nu=3.5e-6)
 system.add_no_penetration(0.03, domain)
 rows = system.row_system()
 rows.save('system.npz')                                      # the experiment; rows.hash() is its identity
@@ -26,9 +27,46 @@ solution = rowsolve.solve(rows, gsvk.device(1))
 v = solution(grid_points)                                    # (v_x, v_z, p) at (t, r, θ)
 ```
 
-`scripts/fit.py CLIP ANNOTATION OUT --gpu N --doppler … --continuity … --momentum
-… --no-penetration … --nu …` does the same from the command line. It writes
-`system.npz`, `solution.npz` and `settings.json`.
+`Recipe().build(clip, domain)` does the same from the recipe's settings,
+each a field with a default that can be overridden (`Recipe(momentum=…)`):
+the space over the sector and the domain, the collocation, the families.
+The defaults keep the physics mostly continuity: momentum at a hundredth of
+continuity's scale, blood's viscosity and 15 ms time cells. At continuity's
+scale, 2D momentum pulled the fitted speed 11–18% below the readings
+(recipe.py has the measurements).
+
+## From ECHO LAB, without files
+
+`scripts/fit_echolab.py` reads the clip and the flow domain from a live ECHO
+LAB workspace, solves, and writes the velocity back. Nothing is stored in
+between.
+
+```
+PYTHONPATH=<EchoLab>/backend:<EchoLabData>/src:~/gsvk:~/projects/rowsolve \
+  python scripts/fit_echolab.py --gpu 1 --domain 'LV cavity'    # Recipe's defaults; any setting as an option
+```
+
+- **The connection.** The workspace's service connection must allow Python
+  commands ("Allow Python workspace commands and explicit data exchange").
+- **The clip** is the dataset's CFI source, chosen by its declared role,
+  quantity and representation. R0 and R1 are read through one canonical
+  snapshot.
+- **The domain** is the named annotation, sampled by ECHO LAB every 4 ms
+  over the clip, so its motion follows the annotation's own interpolation.
+- **The apex frame.** Both are moved into the apex frame: the polar pose's
+  origin, at z = −0.6 mm in the probe frame on the GE clips.
+- **The result** is a vector source `rowsystem_velocity`: (x, z) in the
+  probe basis, on the CFI's grid and clock, NaN with validity 0 outside the
+  domain, the run's settings and row-system hash as provenance.
+  - A dataset the browser holds gets it as a new source.
+  - A service-owned dataset gets it as its own recording, which you overlay
+    on the clip in a view (ECHO LAB adds Python sources only to datasets the
+    browser holds).
+- **`--dry-run`** solves without publishing.
+
+`scripts/fit.py CLIP ANNOTATION OUT --gpu N …` takes the same settings from
+the command line for a clip on disk (`Clip.load`, `Domain.from_annotation`).
+It writes `system.npz`, `solution.npz` and `settings.json`.
 
 ## The rows
 
@@ -45,6 +83,7 @@ v = solution(grid_points)                                    # (v_x, v_z, p) at 
 | `add_physics` | (L/U) ∇·v and (L/U²)(∂t v + (v·∇)v + ∇p − ν∇²v), one term | each equation's scale × the domain's measure per point |
 | `add_continuity`, `add_ns_x`, `add_ns_z` | one equation, its own term | the same |
 | `add_no_penetration` | (n·v − n·v_wall)/U at the wall records | Δμ = the record's length over r, × Δt |
+| `add_censored` | (b·v)/U at the samples with no reading in the domain, stopband loss | q = 1; Δμ = the scan cell's, as Doppler's |
 
 - **Units.** U = 1 m/s and L = 0.1 m are fixed constants of the recipe
   (`cardiacrows.programs`), and T = L/U.
@@ -55,16 +94,26 @@ v = solution(grid_points)                                    # (v_x, v_z, p) at 
   weight doesn't change with how densely it is sampled.
 - **Collocation.** `from_boundary(domain, n)` spreads n points evenly in
   grid coordinates inside the domain.
+- **Censored rows.** Samples with no reading (coherence at or below the
+  Doppler's threshold) and power below `snr_db` over the noise floor, inside
+  the domain: flow the clutter filter removed. The loss
+  ½·max(|wrap(r, m)| − cut·m/2, 0)² is zero while the aliased velocity
+  along the beam is within `cut` × vNyq of a multiple of 2 vNyq. `cut` is a
+  fraction of vNyq (the filter's stopband) and has no default. The dead zone
+  repeats with the aliasing, so a velocity above vNyq is pulled up to the
+  next dead zone, not toward zero.
 
 ## Modules
 
 | Module | What |
 |---|---|
-| `clip.py` | `Clip`: loading, the coherent samples in (t, r, θ), the quality q |
+| `clip.py` | `Clip`: loading, the coherent and censored samples in (t, r, θ), the noise floor, the quality q |
 | `domain.py` | `Domain`: the boundary curve over time, its inside test and wall records |
 | `grid.py` | `Polar`: the grid's map, Jacobian factors and beam direction; `polar_space` |
 | `programs.py` | the residual and loss programs (gsvk.Programs), U and L |
 | `system.py` | `System` (the families), `from_boundary`, `Collocation` |
+| `recipe.py` | `Recipe`: settings with defaults to a row system; the command lines' options |
+| `echolab.py` | a live ECHO LAB workspace as the clip, the domain and the result's destination |
 
 ## Tests
 
@@ -73,7 +122,12 @@ GSVK_TEST_DEVICE=1 PYTHONPATH=~/gsvk:~/projects/rowsolve python -m unittest disc
 ```
 
 - `test_programs`: the physics through the polar factors against world
-  coordinates, and the data rows.
-- `test_system`: the clip, the domain, the collocation's evenness and
-  measure, the weights' independence of sampling density, the row system,
-  and a short solve.
+  coordinates, the data rows, and the stopband's dead zones and pull.
+- `test_system`: the clip and its censored samples, the domain, the
+  collocation's evenness and measure, the weights' independence of sampling
+  density, the censored rows, the row system, and a short solve.
+- `test_recipe`: the command line's options default to the recipe's
+  defaults, and an option overrides only its own setting.
+- `test_echolab`: the adapter without a service: the CFI to a clip, the
+  domain's frame and clock, the published source (needs echolab_data on the
+  path, else skipped).

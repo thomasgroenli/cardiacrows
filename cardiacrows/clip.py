@@ -148,6 +148,20 @@ class Clip:
         g = np.stack([self.times[fi] - self.times[0], self.r[ri], self.az[ai]], 1)
         return g, (-self.v_toward[mask]).astype(np.float64), mask
 
+    def censored(self, coh_min=0.5, snr_db=3.0):
+        """The censored samples: no reading (coherence <= coh_min, the
+        complement of samples(coh_min)) and power below snr_db over the
+        noise floor, the samples a clutter filter leaves empty. ``g`` (n, 3)
+        = (t - t0, r, θ) and the boolean mask over (frames, beams, ranges)."""
+        mask = (self.coherence <= coh_min) & (self.rho0 < self.noise_floor * 10 ** (snr_db / 10))
+        fi, ai, ri = np.nonzero(mask)
+        return np.stack([self.times[fi] - self.times[0], self.r[ri], self.az[ai]], 1), mask
+
+    @property
+    def noise_floor(self):
+        """N0: the median power of the low-coherence samples (coherence < 0.35)."""
+        return float(np.median(self.rho0[self.coherence < 0.35]))
+
     @property
     def cell(self):
         """The scan cell (Δt, Δr, Δθ): frame interval, range and beam spacing."""
@@ -164,16 +178,15 @@ class Clip:
             var = (1 - rho^2) / (2 N rho^2),  rho = rho_s * SNR / (1 + SNR),
             var_inf = (1 - rho_s^2) / (2 N rho_s^2).
 
-        SNR = rho0 / N0 with N0 the median power of the low-coherence samples
-        (the noise floor), rho_s the median coherence of the high-SNR samples
-        (blood's own spectral width), N the packet size; p_blood from a
+        SNR = rho0 / N0 with N0 the noise floor (noise_floor), rho_s the
+        median coherence of the high-SNR samples (blood's own spectral
+        width), N the packet size; p_blood from a
         two-Gaussian EM fit on SNR in dB, blood the high-SNR component (the
         clutter filter's stopband residual is coherent, low-power and reads
         near ±vNyq: a different signal with a biased reading). q = 1 is as
         precise as this clip's blood can be, and certainly blood. Returns
         (q, info)."""
-        r0, coh = self.rho0, self.coherence
-        N0 = float(np.median(r0[coh < 0.35]))
+        r0, coh, N0 = self.rho0, self.coherence, self.noise_floor
         snr = r0[mask] / N0
         rho_s = float(np.median(coh[mask & (r0 > 10 * N0)]))
         rho = rho_s * snr / (1.0 + snr)
