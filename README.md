@@ -55,12 +55,23 @@ PYTHONPATH=<EchoLab>/backend:<EchoLabData>/src:~/gsvk:~/projects/rowsolve \
   over the clip, so its motion follows the annotation's own interpolation.
 - **The apex frame.** Both are moved into the apex frame: the polar pose's
   origin, at z = −0.6 mm in the probe frame on the GE clips.
-- **The result** is a vector source `rowsystem_velocity`: (x, z) in the
-  probe basis, on the CFI's grid and clock, NaN with validity 0 outside the
-  domain, the run's settings and row-system hash as provenance.
-  - A dataset the browser holds gets it as a new source.
-  - A service-owned dataset gets it as its own recording, which you overlay
-    on the clip in a view (ECHO LAB adds Python sources only to datasets the
+- **The result** is two sources on the CFI's grid and clock, NaN with
+  validity 0 outside the domain, with the run's settings and row-system hash
+  as provenance:
+  - `rowsystem_velocity`, a vector source: (x, z) in the probe basis, m/s;
+  - `rowsystem_pressure`, a scalar source in mmHg (the fit's p/ρ times
+    blood's 1060 kg/m³). The fit fixes pressure only up to a constant per
+    frame, so each frame is relative to its area-weighted mean over the
+    domain's imaged part. ECHO LAB draws it in gray.
+  - `rowsystem_pressure_vz`, the pressure's display copy: the vector (0, p)
+    with p in mmHg written as m/s, so the vector image's "Axial vz" shows
+    the pressure with the signed blue–red map and an adjustable symmetric
+    range (100 cm/s on the colour bar = 1 mmHg). Only that image means
+    anything; arrows and particles of it don't.
+  - A dataset the browser holds gets them as new sources.
+  - A service-owned dataset gets velocity and pressure as their own
+    recording, and the display copy as another, which you overlay on the
+    clip in a view (ECHO LAB adds Python sources only to datasets the
     browser holds).
 - **`--dry-run`** solves without publishing.
 
@@ -129,5 +140,5 @@ GSVK_TEST_DEVICE=1 PYTHONPATH=~/gsvk:~/projects/rowsolve python -m unittest disc
 - `test_recipe`: the command line's options default to the recipe's
   defaults, and an option overrides only its own setting.
 - `test_echolab`: the adapter without a service: the CFI to a clip, the
-  domain's frame and clock, the published source (needs echolab_data on the
-  path, else skipped).
+  domain's frame and clock, the published velocity, pressure and its vz copy (needs
+  echolab_data on the path, else skipped).

@@ -15,7 +15,8 @@ import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from cardiacrows import Polar                                  # noqa: E402
-from cardiacrows.echolab import Cfi, read_domain, velocity_source  # noqa: E402
+from cardiacrows.echolab import (PA_PER_MMHG, RHO_BLOOD, Cfi, pressure_as_vz,  # noqa: E402
+                                  pressure_source, read_domain, velocity_source)
 
 try:
     import echolab_data                                         # noqa: F401
@@ -128,6 +129,47 @@ class Adapter(unittest.TestCase):
         self.assertEqual(d['parameters']['processing'], {'algorithm': 'test/1'})
         alone = velocity_source(Field(), c, domain, label='fit', processing={}, same_dataset=False)
         self.assertNotIn('derived_from', alone.description)
+
+    @unittest.skipUnless(HAVE_ECHOLAB, 'echolab_data is not importable')
+    def test_pressure_source(self):
+        """mmHg from the kinematic pressure, relative to the area-weighted
+        mean inside the domain in each frame: a per-frame constant (here t)
+        drops out; NaN with validity 0 outside the domain."""
+        c, ds = cfi(), Dataset()
+        domain, _ = read_domain(ds, 'LV cavity', c, dt=0.01, points=40)
+
+        class Field:
+            def grid(self, t, r, th):
+                T, R, A = np.meshgrid(t, r, th, indexing='ij')
+                return np.stack([R, A, 7.0 * T + R], -1)       # p/ρ = 7t + r (m²/s²)
+        src = pressure_source(Field(), c, domain, label='p', processing={'algorithm': 'test/1'},
+                              same_dataset=True)
+        d, a = src.description, src.arrays
+        self.assertEqual((d['type'], d['quantity'], d['arrays']['data']['unit'], d['role']),
+                         ('scalar_field', 'pressure', 'mmHg', 'imaging.scalar'))   # the role ECHO LAB images
+        self.assertEqual(a['data'].shape, (3, 20, 16))
+        R, A = np.meshgrid(c.radial, c.azimuth, indexing='ij')
+        w = Polar.to_world(0.0, R, A)
+        inside = np.hypot(w[..., 1], w[..., 2] - 0.05 - 0.0006) < 0.015
+        r_mean = np.sum(R[inside] ** 2) / np.sum(R[inside])           # Σ r·r / Σ r
+        expect = (R[inside] - r_mean) * RHO_BLOOD / PA_PER_MMHG
+        for f in range(3):
+            np.testing.assert_array_equal(a['validity'][f].astype(bool), inside)
+            np.testing.assert_allclose(a['data'][f][inside], expect, rtol=1e-5, atol=1e-6)
+            self.assertTrue(np.isnan(a['data'][f][~inside]).all())
+        self.assertEqual(d['parameters']['pressure']['density_kg_per_m3'], RHO_BLOOD)
+        self.assertEqual(d['derived_from'], ['cfi'])
+
+        # the display copy for the vector image: vz is the pressure (mmHg as m/s), vx is 0
+        shown = pressure_as_vz(src, c, label='p_vz')
+        e, b = shown.description, shown.arrays
+        self.assertEqual((e['type'], e['role'], e['quantity'], e['arrays']['data']['unit']),
+                         ('vector_field', 'ultrasound.vector_flow', 'pressure', 'm/s'))
+        self.assertEqual(b['data'].shape, (3, 20, 16, 2))
+        np.testing.assert_array_equal(b['data'][..., 1], a['data'])
+        np.testing.assert_array_equal(b['data'][..., 0][inside[None].repeat(3, 0)], 0.0)
+        self.assertTrue(np.isnan(b['data'][:, ~inside]).all())
+        np.testing.assert_array_equal(b['validity'], a['validity'])
 
 
 if __name__ == '__main__':

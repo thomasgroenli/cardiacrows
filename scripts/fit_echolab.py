@@ -1,4 +1,4 @@
-"""Fit a clip in a live ECHO LAB workspace and write the velocity back to it.
+"""Fit a clip in a live ECHO LAB workspace and write the velocity and pressure back to it.
 
     python scripts/fit_echolab.py --gpu 1 --domain 'LV cavity'
     python scripts/fit_echolab.py --gpu 1 --domain 'LV cavity' --momentum 0.003   # a setting changed
@@ -6,13 +6,16 @@
 Connects to the service (--endpoint), reads the dataset's CFI source and
 the named domain into memory (cardiacrows.echolab), builds the row system
 (cardiacrows.Recipe: its defaults, or the options given; every setting goes
-into the provenance), solves it, and publishes the
-velocity as a source on the CFI's grid and clock (--label):
+into the provenance), solves it, and publishes sources on the CFI's
+grid and clock: the velocity (--label) and the pressure in mmHg, relative to
+its mean over the domain in each frame (--pressure-label), plus the pressure's
+display copy for the vector image, vz in m/s = mmHg (--pressure-vz-label):
 - into the same dataset when the browser holds it (an existing source of
-  that label is replaced);
-- as a new recording in the workspace when the dataset is service-owned
-  (ECHO LAB adds Python sources only to browser-held datasets); overlay it
-  on the clip in a view, on the same clock.
+  either label is replaced);
+- as new recordings in the workspace when the dataset is service-owned
+  (ECHO LAB adds Python sources only to browser-held datasets): velocity and
+  pressure together, the display copy on its own; overlay them on the clip
+  in a view, on the same clock.
 Nothing is written to disk. --dry-run stops before publishing.
 
 The workspace must allow Python commands (the service connection's "Allow
@@ -33,7 +36,8 @@ import gsvk                                                     # noqa: E402
 import rowsolve                                                 # noqa: E402
 import cardiacrows                                              # noqa: E402
 from cardiacrows import Recipe                                  # noqa: E402
-from cardiacrows.echolab import is_cfi, read_cfi, read_domain, velocity_source  # noqa: E402
+from cardiacrows.echolab import (is_cfi, pressure_as_vz, pressure_source, read_cfi,  # noqa: E402
+                                  read_domain, velocity_source)
 
 
 def main(argv=None):
@@ -45,7 +49,10 @@ def main(argv=None):
     a.add_argument('--domain', default='LV cavity', help='the flow domain, by name')
     a.add_argument('--domain-dt', type=float, default=0.004, help='s between contour samples')
     a.add_argument('--domain-points', type=int, default=300)
-    a.add_argument('--label', default='rowsystem_velocity', help='the published source key')
+    a.add_argument('--label', default='rowsystem_velocity', help='the published velocity source key')
+    a.add_argument('--pressure-label', default='rowsystem_pressure', help='the published pressure source key')
+    a.add_argument('--pressure-vz-label', default='rowsystem_pressure_vz',
+                   help="the pressure's display copy for the vector image (vz in m/s = mmHg)")
     a.add_argument('--gpu', type=int, default=0)
     a.add_argument('--dry-run', action='store_true', help='solve, but do not publish')
     Recipe.add_arguments(a)
@@ -101,28 +108,40 @@ def main(argv=None):
         reference_scales=dict(U_m_per_s=cardiacrows.U, L_m=cardiacrows.L),
         component_order=['x', 'z'], sign_convention='probe x rightward, z away from the probe',
         sampling="the CFI source's grid and clock; NaN and validity 0 outside the domain")
-    source = velocity_source(sol, cfi, domain, label=args.label, processing=processing,
-                             same_dataset=same_dataset)
-    valid = source.arrays['validity']
-    speed = np.hypot(source.arrays['data'][..., 0], source.arrays['data'][..., 1])
+    velocity = velocity_source(sol, cfi, domain, label=args.label, processing=processing,
+                               same_dataset=same_dataset)
+    pressure = pressure_source(sol, cfi, domain, label=args.pressure_label, processing=processing,
+                               same_dataset=same_dataset)
+    pressure_vz = pressure_as_vz(pressure, cfi, label=args.pressure_vz_label)
+    valid = velocity.arrays['validity']
+    speed = np.hypot(velocity.arrays['data'][..., 0], velocity.arrays['data'][..., 1])
+    p = pressure.arrays['data']
     print(f'velocity on {valid.shape}: {100 * valid.mean():.1f}% inside the domain, '
-          f'max |v| {np.nanmax(speed):.2f} m/s ({time.time() - t0:.0f} s)', flush=True)
+          f'max |v| {np.nanmax(speed):.2f} m/s; pressure relative to the domain mean '
+          f'{np.nanmin(p):+.2f} to {np.nanmax(p):+.2f} mmHg ({time.time() - t0:.0f} s)', flush=True)
     if args.dry_run:
         print('dry run: not published')
         return
+    sources = [velocity, pressure]
+    labels = [args.label, args.pressure_label]
     if not same_dataset:
         title = f'{name} row-system fit · annotation r{domain_info["annotation_revision"]} · {rows.hash()[:8]}'
-        published = workspace.sources.publish(source, name=title)
-        print(f'published source {args.label!r} as a new recording {published.dataset.id} '
+        published = workspace.sources.publish_many(sources, name=title)
+        print(f'published sources {labels} as a new recording {published.id} '
               f"('{title}'; the input is service-owned) ({time.time() - t0:.0f} s)", flush=True)
+        display_title = f'{title} · pressure as vz (1 m/s = 1 mmHg)'
+        shown = workspace.sources.publish(pressure_vz, name=display_title)
+        print(f'published the display copy {args.pressure_vz_label!r} as a new recording {shown.dataset.id} '
+              f"('{display_title}') ({time.time() - t0:.0f} s)", flush=True)
         return
-    exists = any(s['key'] == args.label for s in dataset.sources.list())
-    if exists:
-        dataset.sources.replace(args.label, source)
-    else:
-        dataset.sources.add(source)
-    print(f"{'replaced' if exists else 'added'} source {args.label!r} in dataset {args.dataset} "
-          f'({time.time() - t0:.0f} s)', flush=True)
+    keys = {s['key'] for s in dataset.sources.list()}
+    for label, source in zip(labels + [args.pressure_vz_label], sources + [pressure_vz]):
+        if label in keys:
+            dataset.sources.replace(label, source)
+        else:
+            dataset.sources.add(source)
+        print(f"{'replaced' if label in keys else 'added'} source {label!r} in dataset {args.dataset} "
+              f'({time.time() - t0:.0f} s)', flush=True)
 
 
 if __name__ == '__main__':

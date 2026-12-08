@@ -1,6 +1,6 @@
 """ECHO LAB as source and destination: the clip and the flow domain read from
-a live workspace dataset, the fitted velocity written back to it as a source.
-Nothing is stored in between.
+a live workspace dataset, the fitted velocity and pressure written back to it
+as sources. Nothing is stored in between.
 
     from echolab_app import connect
     dataset = connect('http://127.0.0.1:8765').workspace().datasets.get(dataset_id)
@@ -8,7 +8,8 @@ Nothing is stored in between.
     clip = cfi.clip()
     domain, _ = read_domain(dataset, 'LV cavity', cfi)
     ...                                             # Recipe.build, rowsolve.solve
-    source = velocity_source(solution, cfi, domain, label=..., processing=..., same_dataset=...)
+    velocity = velocity_source(solution, cfi, domain, label=..., processing=..., same_dataset=...)
+    pressure = pressure_source(solution, cfi, domain, label=..., processing=..., same_dataset=...)
 
 Conventions (ECHO LAB docs/ultrasound.md, the polar geometry contract):
 - A polar sample (r, θ) lies at the pose's origin + (r sin θ, r cos θ) in
@@ -19,9 +20,12 @@ Conventions (ECHO LAB docs/ultrasound.md, the polar geometry contract):
   Clip.v_toward.
 - The published velocity has components (x, z) in the probe basis, on the
   CFI's grid and clock, NaN with validity 0 outside the domain.
+- The published pressure is in mmHg relative to its area-weighted mean over
+  the domain's imaged part in each frame (the fit fixes pressure only up to
+  a constant per frame), on the same grid, clock and validity.
 - ECHO LAB adds a Python source only to a dataset the browser reads itself;
-  for a service-owned dataset the velocity is published as its own
-  recording on the same clock, to overlay on the clip.
+  for a service-owned dataset the sources are published together as their
+  own recording on the same clock, to overlay on the clip.
 
 Reading needs echolab_app (and its echolab_data) importable; the CFI comes
 through one canonical snapshot, which the client deletes on exit.
@@ -37,7 +41,8 @@ from .clip import Clip
 from .domain import Domain
 from .grid import Polar
 
-__all__ = ['Cfi', 'is_cfi', 'read_cfi', 'read_domain', 'velocity_source']
+__all__ = ['Cfi', 'PA_PER_MMHG', 'RHO_BLOOD', 'is_cfi', 'pressure_as_vz', 'pressure_source', 'read_cfi',
+           'read_domain', 'velocity_source']
 
 #: The client's largest snapshot.
 MAX_BYTES = 512 * 1024 * 1024
@@ -142,6 +147,28 @@ def read_domain(dataset, name: str, cfi: Cfi, *, dt: float = 0.004,
                         points=points, dt=dt)
 
 
+#: Blood's density (kg/m³): the fit's kinematic pressure p/ρ to Pa.
+RHO_BLOOD = 1060.0
+#: Pa per mmHg.
+PA_PER_MMHG = 133.322387415
+
+
+def _on_cfi(solution, cfi: Cfi, domain: Domain):
+    """The solution's channels on the CFI's grid and clock, (time, radial,
+    azimuth, channel); the samples inside the domain; the radius of each."""
+    tt = cfi.times - cfi.times[0]
+    values = solution.grid(tt, cfi.radial, cfi.azimuth)
+    T, R, A = np.meshgrid(tt, cfi.radial, cfi.azimuth, indexing='ij')
+    w = Polar.to_world(T.ravel(), R.ravel(), A.ravel())
+    return values, domain.inside(w[:, 0], w[:, 1], w[:, 2]).reshape(T.shape), R
+
+
+def _scalar_arrays(cfi: Cfi, data, valid):
+    paths = cfi.geometry['coordinates']
+    return {'data': data, 'validity': valid.astype(np.uint8), 'time': cfi.times.copy(),
+            paths['radial']: cfi.radial.copy(), paths['azimuth']: cfi.azimuth.copy()}
+
+
 def velocity_source(solution, cfi: Cfi, domain: Domain, *, label: str, processing: dict,
                     same_dataset: bool, short_name: str = 'Row fit',
                     long_name: str = 'Row-system velocity fit'):
@@ -153,13 +180,8 @@ def velocity_source(solution, cfi: Cfi, domain: Domain, *, label: str, processin
     recording names its input in ``processing`` instead)."""
     from echolab_data import SourceInput
     from echolab_data.echo_core import validate_source
-    tt = cfi.times - cfi.times[0]
-    v = solution.grid(tt, cfi.radial, cfi.azimuth)[..., :2]
-    T, R, A = np.meshgrid(tt, cfi.radial, cfi.azimuth, indexing='ij')
-    w = Polar.to_world(T.ravel(), R.ravel(), A.ravel())
-    valid = domain.inside(w[:, 0], w[:, 1], w[:, 2]).reshape(T.shape)
-    data = np.where(valid[..., None], v, np.nan).astype(np.float32)
-    paths = cfi.geometry['coordinates']
+    values, valid, _ = _on_cfi(solution, cfi, domain)
+    data = np.where(valid[..., None], values[..., :2], np.nan).astype(np.float32)
     description = dict(
         label=label, short_name=short_name, long_name=long_name, type='vector_field',
         quantity='velocity', medium='blood', role='ultrasound.vector_flow',
@@ -172,7 +194,84 @@ def velocity_source(solution, cfi: Cfi, domain: Domain, *, label: str, processin
                 'validity': {'path': 'validity', 'axes': ['time', 'radial', 'azimuth'],
                              'unit': '1', 'time': 'time'}},
         masks={'validity': {'path': 'validity', 'interpretation': 'binary'}})
-    arrays = {'data': data, 'validity': valid.astype(np.uint8), 'time': cfi.times.copy(),
-              paths['radial']: cfi.radial.copy(), paths['azimuth']: cfi.azimuth.copy()}
+    arrays = _scalar_arrays(cfi, data, valid)
+    validate_source(description, arrays)
+    return SourceInput(description, arrays)
+
+
+def pressure_as_vz(pressure, cfi: Cfi, *, label: str, short_name: str = 'p as vz',
+                   long_name: str = 'Row-system relative pressure as vz (1 m/s = 1 mmHg)'):
+    """A display copy of a pressure_source for ECHO LAB's vector image, whose
+    signed blue–red map and adjustable symmetric range the app gives only to
+    vector fields: the vector (0, p) in the probe basis, so its axial
+    component vz is the relative pressure and its lateral component is 0.
+    The number in m/s is the pressure in mmHg (the app prints 100 cm/s for
+    1 mmHg). Its quantity is pressure; its unit says m/s only because the
+    app scales vector images from velocity units, as
+    ``parameters['encoding']`` records. Its magnitude is |p|; arrows,
+    particles and derivatives of this field mean nothing."""
+    from echolab_data import SourceInput
+    from echolab_data.echo_core import validate_source
+    p = pressure.arrays['data']
+    data = np.stack([np.where(np.isfinite(p), 0.0, np.nan), p], -1).astype(np.float32)
+    d = pressure.description
+    description = dict(
+        label=label, short_name=short_name, long_name=long_name, type='vector_field',
+        quantity='pressure', medium='blood', role='ultrasound.vector_flow',
+        value_origin='derived', interpretation={'status': 'declared'},
+        components=['x', 'z'], basis='probe', geometry=cfi.geometry,
+        **({'derived_from': d['derived_from']} if 'derived_from' in d else {}),
+        parameters={**d['parameters'],
+                    'encoding': {'z_component': 'relative pressure, mmHg, written as m/s (1 m/s per mmHg)',
+                                 'x_component': 0.0, 'display': 'the vector image, axial vz'}},
+        arrays={'data': {'path': 'data', 'axes': ['time', 'radial', 'azimuth', 'component'],
+                         'unit': 'm/s', 'time': 'time'},
+                'validity': d['arrays']['validity']},
+        masks=d['masks'])
+    arrays = {**pressure.arrays, 'data': data}
+    validate_source(description, arrays)
+    return SourceInput(description, arrays)
+
+
+def pressure_source(solution, cfi: Cfi, domain: Domain, *, label: str, processing: dict,
+                    same_dataset: bool, short_name: str = 'Row fit p',
+                    long_name: str = 'Row-system relative pressure'):
+    """The fitted pressure on the CFI's grid and clock as an echolab_data
+    SourceInput, in mmHg, NaN with validity 0 outside the domain.
+
+    The fit's third channel is the kinematic pressure p/ρ (m²/s²), times
+    RHO_BLOOD for Pa. Only its gradients enter the momentum rows, so it is
+    fixed up to a constant in each frame: the published value is relative
+    to its mean over the domain's imaged part in that frame, each sample
+    weighted by its area (r, the polar cell's Jacobian). ``processing`` and
+    ``same_dataset`` as velocity_source.
+
+    The role is ECHO LAB's generic scalar image, imaging.scalar, the only
+    non-ultrasound scalar role the app images: it draws it in gray, the
+    clip's lowest pressure black and its highest white. The quantity
+    (pressure) and unit (mmHg) carry the meaning."""
+    from echolab_data import SourceInput
+    from echolab_data.echo_core import validate_source
+    values, valid, R = _on_cfi(solution, cfi, domain)
+    p = values[..., 2].astype(np.float64) * RHO_BLOOD / PA_PER_MMHG
+    w = np.where(valid, R, 0.0)
+    total = w.sum(axis=(1, 2))
+    mean = np.divide((p * w).sum(axis=(1, 2)), total, out=np.zeros_like(total), where=total > 0)
+    data = np.where(valid, p - mean[:, None, None], np.nan).astype(np.float32)
+    description = dict(
+        label=label, short_name=short_name, long_name=long_name, type='scalar_field',
+        quantity='pressure', medium='blood', role='imaging.scalar',
+        value_origin='reconstructed', interpretation={'status': 'declared'}, geometry=cfi.geometry,
+        **({'derived_from': [cfi.key]} if same_dataset else {}),
+        parameters={'processing': processing,
+                    'pressure': {'density_kg_per_m3': RHO_BLOOD,
+                                 'reference': "per frame, the area-weighted mean over the domain's "
+                                              'imaged part (validity 1)'}},
+        arrays={'data': {'path': 'data', 'axes': ['time', 'radial', 'azimuth'],
+                         'unit': 'mmHg', 'time': 'time'},
+                'validity': {'path': 'validity', 'axes': ['time', 'radial', 'azimuth'],
+                             'unit': '1', 'time': 'time'}},
+        masks={'validity': {'path': 'validity', 'interpretation': 'binary'}})
+    arrays = _scalar_arrays(cfi, data, valid)
     validate_source(description, arrays)
     return SourceInput(description, arrays)
