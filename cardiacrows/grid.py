@@ -3,13 +3,13 @@
 A sector scan's grid is polar, (t, r, θ), with its apex at the probe:
 x = r sin θ, z = r cos θ. The solution lives on a space over these
 coordinates. Its channels are Cartesian (v_x, v_z, p), so the physics reads
-the grid only through the map's Jacobian, which every collocation point
-carries in its payload:
+the grid only through the map's inverse Jacobian, which every collocation
+point carries in its payload:
 
-    A = ∂ξ/∂x   (the inverse Jacobian, rows ξ = (r, θ), columns (x, z))
-    ∇²ξ         (the Laplacian of each grid coordinate)
+    A = ∂ξ/∂x   (rows ξ = (r, θ), columns (x, z))
 
-One physics program then serves every grid (cardiacrows.programs).
+The physics has first derivatives only, so A is all it needs. One physics
+program then serves every grid (cardiacrows.programs).
 """
 
 from __future__ import annotations
@@ -46,13 +46,12 @@ class Polar:
 
     @staticmethod
     def factors(r, theta) -> np.ndarray:
-        """Per point, the payload the physics reads: (A_rx, A_rz, A_θx, A_θz,
-        ∇²r, ∇²θ) with ∂x = A_rx ∂r + A_θx ∂θ and ∂z = A_rz ∂r + A_θz ∂θ.
-        For polar, A = [[sin θ, cos θ], [cos θ / r, −sin θ / r]],
-        ∇²r = 1/r, ∇²θ = 0."""
+        """Per point, the payload the physics reads: (A_rx, A_rz, A_θx, A_θz)
+        with ∂x = A_rx ∂r + A_θx ∂θ and ∂z = A_rz ∂r + A_θz ∂θ. For polar,
+        A = [[sin θ, cos θ], [cos θ / r, −sin θ / r]]."""
         r, th = np.broadcast_arrays(np.asarray(r, np.float64), np.asarray(theta, np.float64))
         s, c = np.sin(th), np.cos(th)
-        return np.stack([s, c, c / r, -s / r, 1.0 / r, np.zeros_like(r)], -1)
+        return np.stack([s, c, c / r, -s / r], -1)
 
     @staticmethod
     def beam(theta) -> np.ndarray:

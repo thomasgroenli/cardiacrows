@@ -6,7 +6,7 @@ in, a rowsolve.RowSystem out.
     system = System(space)
     system.add_doppler(scale, clip)
     system.add_censored(scale, clip, domain, cut)
-    system.add_physics(colloc, continuity=..., momentum=..., nu=...)
+    system.add_physics(colloc, continuity=..., momentum=...)
     system.add_no_penetration(scale, domain)
     rows = system.row_system()            # or system.numpy(): its arrays
 
@@ -148,18 +148,17 @@ class System:
         over L²·T (the measure of (t, r, θ) is s·m·rad)."""
         return colloc.volume / colloc.n / (prog.L * self.T)
 
-    def add_physics(self, colloc: Collocation, continuity: float, momentum: float,
-                    nu: float) -> rowsolve.Term:
-        """Continuity and both momentum components as one term at the
-        collocation points (the bases evaluated once per point): weights
-        (continuity, momentum, momentum) × Δμ. nu: the kinematic viscosity,
-        m²/s."""
+    def add_physics(self, colloc: Collocation, continuity: float,
+                    momentum: float) -> rowsolve.Term:
+        """Continuity and both momentum components (Euler's, inviscid) as one
+        term at the collocation points (the bases evaluated once per point):
+        weights (continuity, momentum, momentum) × Δμ."""
         dmu = self._dmu(colloc)
         w = np.array([[continuity, momentum, momentum]], np.float64) * dmu
         return self._add(rowsolve.Term('physics', colloc.points, prog.PHYSICS,
                                        slots=prog.PHYSICS_SLOTS,
                                        payload=self._physics_payload(colloc),
-                                       consts={'U': prog.U, 'L': prog.L, 'nu': float(nu)},
+                                       consts={'U': prog.U, 'L': prog.L},
                                        weight=w))
 
     def _one(self, name, program, scale, colloc, consts):
@@ -171,15 +170,13 @@ class System:
         """Continuity alone, its own term."""
         return self._one('continuity', prog.CONTINUITY, scale, colloc, {'U': prog.U, 'L': prog.L})
 
-    def add_ns_x(self, scale: float, colloc: Collocation, nu: float) -> rowsolve.Term:
+    def add_ns_x(self, scale: float, colloc: Collocation) -> rowsolve.Term:
         """The x momentum equation alone, its own term."""
-        return self._one('ns_x', prog.MOMENTUM_X, scale, colloc,
-                         {'U': prog.U, 'L': prog.L, 'nu': float(nu)})
+        return self._one('ns_x', prog.MOMENTUM_X, scale, colloc, {'U': prog.U, 'L': prog.L})
 
-    def add_ns_z(self, scale: float, colloc: Collocation, nu: float) -> rowsolve.Term:
+    def add_ns_z(self, scale: float, colloc: Collocation) -> rowsolve.Term:
         """The z momentum equation alone, its own term."""
-        return self._one('ns_z', prog.MOMENTUM_Z, scale, colloc,
-                         {'U': prog.U, 'L': prog.L, 'nu': float(nu)})
+        return self._one('ns_z', prog.MOMENTUM_Z, scale, colloc, {'U': prog.U, 'L': prog.L})
 
     def add_no_penetration(self, scale: float, domain, dt: float | None = None) -> rowsolve.Term:
         """n·v = n·v_wall at the domain's wall records every dt (default a

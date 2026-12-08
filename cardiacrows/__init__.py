@@ -6,7 +6,7 @@
     colloc = from_boundary(domain, n)
     system = System(space)
     system.add_doppler(scale, clip)
-    system.add_physics(colloc, continuity=..., momentum=..., nu=...)
+    system.add_physics(colloc, continuity=..., momentum=...)
     system.add_no_penetration(scale, domain)
     solution = rowsolve.solve(system.row_system(), device)
 

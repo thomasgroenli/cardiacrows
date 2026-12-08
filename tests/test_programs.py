@@ -16,11 +16,11 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from cardiacrows import programs as P            # noqa: E402
 from cardiacrows.grid import Polar               # noqa: E402
 
-K = {'U': 1.0, 'L': 0.1, 'nu': 3e-3}
+K = {'U': 1.0, 'L': 0.1}
 
 
 def fields(t, x, z):
-    """v_x, v_z, p and their world derivatives (∂t, ∂x, ∂z, ∇²)."""
+    """v_x, v_z, p and their world derivatives (∂t, ∂x, ∂z)."""
     a, b, w = 40.0, 30.0, 5.0
     vx = np.sin(a * x) * np.cos(b * z) * np.cos(w * t)
     vz = np.cos(a * x) * np.sin(b * z) * np.sin(w * t)
@@ -28,17 +28,17 @@ def fields(t, x, z):
     d = dict(
         vx=(vx, -w * np.sin(a * x) * np.cos(b * z) * np.sin(w * t),
             a * np.cos(a * x) * np.cos(b * z) * np.cos(w * t),
-            -b * np.sin(a * x) * np.sin(b * z) * np.cos(w * t), -(a * a + b * b) * vx),
+            -b * np.sin(a * x) * np.sin(b * z) * np.cos(w * t)),
         vz=(vz, w * np.cos(a * x) * np.sin(b * z) * np.cos(w * t),
             -a * np.sin(a * x) * np.sin(b * z) * np.sin(w * t),
-            b * np.cos(a * x) * np.cos(b * z) * np.sin(w * t), -(a * a + b * b) * vz),
-        p=(p, -w * x * z * np.sin(w * t), z * np.cos(w * t), x * np.cos(w * t), 0.0 * p))
+            b * np.cos(a * x) * np.cos(b * z) * np.sin(w * t)),
+        p=(p, -w * x * z * np.sin(w * t), z * np.cos(w * t), x * np.cos(w * t)))
     return d
 
 
 def slots(t, r, th, h=1e-4):
-    """E[j][c] over the physics' slots (value, ∂t, ∂r, ∂θ, ∂rr, ∂rθ, ∂θθ),
-    by central differences of the fields in (t, r, θ)."""
+    """E[j][c] over the physics' slots (value, ∂t, ∂r, ∂θ), by central
+    differences of the fields in (t, r, θ)."""
     def F(tt, rr, aa):
         w = Polar.to_world(tt, rr, aa)
         d = fields(w[..., 0], w[..., 1], w[..., 2])
@@ -48,11 +48,7 @@ def slots(t, r, th, h=1e-4):
     hr, ha = h * 1e-1, h
     fr = (F(t, r + hr, th) - F(t, r - hr, th)) / (2 * hr)
     fa = (F(t, r, th + ha) - F(t, r, th - ha)) / (2 * ha)
-    frr = (F(t, r + hr, th) - 2 * f0 + F(t, r - hr, th)) / hr ** 2
-    faa = (F(t, r, th + ha) - 2 * f0 + F(t, r, th - ha)) / ha ** 2
-    fra = (F(t, r + hr, th + ha) - F(t, r + hr, th - ha) - F(t, r - hr, th + ha)
-           + F(t, r - hr, th - ha)) / (4 * hr * ha)
-    return [f0, ft, fr, fa, frr, fra, faa]
+    return [f0, ft, fr, fa]
 
 
 class Physics(unittest.TestCase):
@@ -68,13 +64,13 @@ class Physics(unittest.TestCase):
         cont, mx, mz = P.PHYSICS(E, pay, K)
         w = Polar.to_world(t, r, th)
         d = fields(w[:, 0], w[:, 1], w[:, 2])
-        (vx, vxt, vxx, vxz, vxl), (vz, vzt, vzx, vzz, vzl) = d['vx'], d['vz']
-        _, _, px, pz, _ = d['p']
-        L, U, nu = K['L'], K['U'], K['nu']
+        (vx, vxt, vxx, vxz), (vz, vzt, vzx, vzz) = d['vx'], d['vz']
+        _, _, px, pz = d['p']
+        L, U = K['L'], K['U']
         np.testing.assert_allclose(cont, L / U * (vxx + vzz), rtol=1e-4, atol=1e-5)
-        np.testing.assert_allclose(mx, L / U ** 2 * (vxt + vx * vxx + vz * vxz + px - nu * vxl),
+        np.testing.assert_allclose(mx, L / U ** 2 * (vxt + vx * vxx + vz * vxz + px),
                                    rtol=1e-3, atol=1e-4)
-        np.testing.assert_allclose(mz, L / U ** 2 * (vzt + vx * vzx + vz * vzz + pz - nu * vzl),
+        np.testing.assert_allclose(mz, L / U ** 2 * (vzt + vx * vzx + vz * vzz + pz),
                                    rtol=1e-3, atol=1e-4)
         np.testing.assert_allclose(P.CONTINUITY(E, pay, K)[0], cont, rtol=1e-12)
         np.testing.assert_allclose(P.MOMENTUM_X(E, pay, K)[0], mx, rtol=1e-12)
@@ -83,10 +79,10 @@ class Physics(unittest.TestCase):
     def test_cartesian_factors(self):
         """With identity factors the same program is the Cartesian equations:
         the grid enters only through the payload."""
-        E = [np.array([[1.0], [2.0], [0.0]]).repeat(1, 1)] + [np.zeros((3, 1))] * 6
+        E = [np.array([[1.0], [2.0], [0.0]]).repeat(1, 1)] + [np.zeros((3, 1))] * 3
         E[2] = np.array([[0.3], [0.0], [0.5]])               # ∂x of vx, vz, p
         E[3] = np.array([[0.0], [0.7], [0.0]])               # ∂z
-        pay = np.array([[1.0], [0.0], [0.0], [1.0], [0.0], [0.0]])
+        pay = np.array([[1.0], [0.0], [0.0], [1.0]])
         cont, mx, mz = P.PHYSICS(E, pay, K)
         self.assertAlmostEqual(float(cont[0]), 0.1 * (0.3 + 0.7))
         self.assertAlmostEqual(float(mx[0]), 0.1 * (1.0 * 0.3 + 0.5))

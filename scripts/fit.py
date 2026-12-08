@@ -4,7 +4,7 @@
 
 Every setting is an option with cardiacrows.Recipe's default: the family
 scales, the censored rows' cut (a fraction of vNyq: the clutter filter's
-stopband), the viscosity, the cells and the collocation count (--per-cell
+stopband), the cells and the collocation count (--per-cell
 points per grid cell of the domain, on average); settings.json records them
 all. OUT_DIR gets system.npz (the experiment),
 solution.npz (the coefficients and the stage diagnostics) and settings.json.

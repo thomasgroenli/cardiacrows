@@ -18,7 +18,7 @@ space = polar_space((0, clip.t_span), r_range, theta_range, cells)   # the scan'
 system = System(space)
 system.add_doppler(1.0, clip)                                # wrapped Doppler, quality-weighted
 system.add_censored(0.6, clip, domain, cut=0.27)             # no reading: in the stopband, ±0.27 vNyq
-system.add_physics(from_boundary(domain, n), continuity=0.03, momentum=0.0003, nu=3.5e-6)
+system.add_physics(from_boundary(domain, n), continuity=0.03, momentum=0.0003)
 system.add_no_penetration(0.03, domain)
 rows = system.row_system()
 rows.save('system.npz')                                      # the experiment; rows.hash() is its identity
@@ -31,9 +31,9 @@ v = solution(grid_points)                                    # (v_x, v_z, p) at 
 each a field with a default that can be overridden (`Recipe(momentum=…)`):
 the space over the sector and the domain, the collocation, the families.
 The defaults keep the physics mostly continuity: momentum at a hundredth of
-continuity's scale, blood's viscosity and 15 ms time cells. At continuity's
-scale, 2D momentum pulled the fitted speed 11–18% below the readings
-(recipe.py has the measurements).
+continuity's scale and 15 ms time cells. At continuity's scale, 2D momentum
+pulled the fitted speed 11–18% below the readings (recipe.py has the
+measurements).
 
 ## From ECHO LAB, without files
 
@@ -85,13 +85,17 @@ It writes `system.npz`, `solution.npz` and `settings.json`.
   x = r sin θ and z = r cos θ (`Polar`, `polar_space`).
 - **The channels** are Cartesian: v_x, v_z (m/s) and the kinematic pressure
   p (m²/s²).
-- **The physics** reads the grid through the map's Jacobian, carried in each
-  point's payload, so one program serves every grid.
+- **The physics** reads the grid through the map's inverse Jacobian,
+  carried in each point's payload, so one program serves every grid.
+- **The momentum is inviscid** (Euler's). The walls carry only
+  no-penetration, the inviscid boundary condition, and blood's viscosity is
+  unresolved at the cells' scale: on J9HBLGOS it changed neither the fit
+  nor the pressure.
 
 | Family | Residual (unitless) | Row weight w = scale × q × Δμ |
 |---|---|---|
 | `add_doppler` | (b·v − s)/U, wrapped loss of period 2 vNyq/U | q = (var_∞/var) × p_blood (`Clip.quality`); Δμ = the scan cell's Δt Δr Δθ |
-| `add_physics` | (L/U) ∇·v and (L/U²)(∂t v + (v·∇)v + ∇p − ν∇²v), one term | each equation's scale × the domain's measure per point |
+| `add_physics` | (L/U) ∇·v and (L/U²)(∂t v + (v·∇)v + ∇p), one term | each equation's scale × the domain's measure per point |
 | `add_continuity`, `add_ns_x`, `add_ns_z` | one equation, its own term | the same |
 | `add_no_penetration` | (n·v − n·v_wall)/U at the wall records | Δμ = the record's length over r, × Δt |
 | `add_censored` | (b·v)/U at the samples with no reading in the domain, stopband loss | q = 1; Δμ = the scan cell's, as Doppler's |

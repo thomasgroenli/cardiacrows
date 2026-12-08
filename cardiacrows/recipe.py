@@ -11,12 +11,17 @@ cells of (cell_t, cell_r, cell_theta); the collocation count gives per_cell
 points per grid cell of the domain on average.
 
 The defaults (2026-11-27). The physics is mostly continuity: momentum at a
-hundredth of continuity's scale, blood's viscosity, and 15 ms time cells. At
-continuity's scale, 2D momentum pulled the fitted speed 11–18% below the
-readings on two clips. With these defaults the fastest 2% of readings are
-reproduced at 0.956 and 0.932 (J9ACMCA0, HFRUS107_img24), against 0.890 and
-0.821 at the previous momentum scale (0.0287592), viscosity (9.093e-5 m²/s)
-and time cells (30 ms), with no growth of the field away from the readings.
+hundredth of continuity's scale and 15 ms time cells. At continuity's scale,
+2D momentum pulled the fitted speed 11–18% below the readings on two clips.
+With these defaults (then with blood's viscosity) the fastest 2% of readings
+are reproduced at 0.956 and 0.932 (J9ACMCA0, HFRUS107_img24), against 0.890
+and 0.821 at the previous momentum scale (0.0287592), viscosity
+(9.093e-5 m²/s) and time cells (30 ms), with no growth of the field away
+from the readings.
+
+The momentum is inviscid since 2026-12-08 (cardiacrows.programs): on
+J9HBLGOS at these defaults, blood's viscosity changed the peak 0.9941 to
+0.9940 and the relative pressure by 4% of its rms.
 """
 
 from __future__ import annotations
@@ -33,15 +38,14 @@ __all__ = ['Recipe']
 
 @dataclass(frozen=True)
 class Recipe:
-    """The family scales, the censored rows' cut (a fraction of vNyq), the
-    viscosity (m²/s), and the discretisation."""
+    """The family scales, the censored rows' cut (a fraction of vNyq), and
+    the discretisation."""
     doppler: float = 1.0
     censored: float = 0.596784
     cut: float = 0.27
     continuity: float = 0.0287592
     momentum: float = 0.000287592
     no_penetration: float = 0.028392
-    nu: float = 3.5e-6
     tau: float = 0.10
     coh_min: float = 0.5
     snr_db: float = 3.0
@@ -72,7 +76,7 @@ class Recipe:
         system.add_doppler(self.doppler, clip, coh_min=self.coh_min, tau=self.tau)
         system.add_censored(self.censored, clip, domain, self.cut, coh_min=self.coh_min,
                             snr_db=self.snr_db)
-        system.add_physics(colloc, continuity=self.continuity, momentum=self.momentum, nu=self.nu)
+        system.add_physics(colloc, continuity=self.continuity, momentum=self.momentum)
         system.add_no_penetration(self.no_penetration, domain, dt=self.wall_dt)
         return system, dict(cells=cells, n_colloc=n)
 
@@ -84,7 +88,7 @@ class Recipe:
     def add_arguments(parser) -> None:
         """One option per setting, defaulting to the recipe's default."""
         helps = dict(cut="censored: the clutter filter's stopband, a fraction of vNyq in [0, 1)",
-                     nu='kinematic viscosity, m²/s', snr_db='censored: below this SNR over the noise floor',
+                     snr_db='censored: below this SNR over the noise floor',
                      cell_t='s', cell_r='m', cell_theta='rad', wall_dt='s')
         for f in fields(Recipe):
             name = '--' + f.name.replace('_', '-')

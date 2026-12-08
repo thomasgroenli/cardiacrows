@@ -8,15 +8,22 @@ Channels: v_x, v_z (m/s) and the kinematic pressure p (m²/s²), all SI.
 |--------------------|-------------------------------------------------------|--------------------|
 | DOPPLER            | (b·v − s) / U                                          | s, b_x, b_z        |
 | CONTINUITY         | (L/U) ∇·v                                              | the grid's factors |
-| MOMENTUM_X / _Z    | (L/U²)(∂t v_i + (v·∇)v_i + ∂_i p − ν ∇²v_i)           | the grid's factors |
+| MOMENTUM_X / _Z    | (L/U²)(∂t v_i + (v·∇)v_i + ∂_i p)                     | the grid's factors |
 | PHYSICS            | the three above, one term                              | the grid's factors |
 | NO_PENETRATION     | (n·v − n·v_wall) / U                                   | n_x, n_z, n·v_wall |
 | CENSORED           | (b·v) / U                                              | b_x, b_z           |
 | WRAPPED (loss)     | rowsolve.losses.wrapped(r, m, τ), m = 2 vNyq / U       |                    |
 | STOPBAND (loss)    | ½ max(|wrap(r, m)| − cut·m/2, 0)², m = 2 vNyq / U      |                    |
 
-The physics reads seven slots (PHYSICS_SLOTS: the value, ∂t, ∂₁, ∂₂, ∂₁₁,
-∂₁₂, ∂₂₂ over the grid's (t, ξ₁, ξ₂)) and the grid's Jacobian factors
+The momentum is Euler's: it has no viscous term and no viscosity. The walls
+carry only no-penetration, which is the inviscid boundary condition (a
+viscous term would need no-slip). At the cells' scale blood's viscosity is
+unresolved: the cell Reynolds number |v|h/ν is about 170. On J9HBLGOS at the
+recipe's defaults, ν∇²v at blood's ν changed neither the fit nor the
+pressure (2026-12-04).
+
+The physics reads four slots (PHYSICS_SLOTS: the value, ∂t, ∂₁ and ∂₂ over
+the grid's (t, ξ₁, ξ₂)) and the grid's inverse Jacobian A = ∂ξ/∂x
 (cardiacrows.grid), so one program serves every grid.
 
 STOPBAND is the censored rows' loss: a sample the clutter filter removed
@@ -44,39 +51,32 @@ __all__ = ['CENSORED', 'CONTINUITY', 'DOPPLER', 'L', 'MOMENTUM_X', 'MOMENTUM_Z',
 U, L = 1.0, 0.1
 #: The channels.
 VX, VZ, P = 0, 1, 2
-#: The physics' slots: value, ∂t, ∂₁, ∂₂, ∂₁₁, ∂₁₂, ∂₂₂ (axes t, ξ₁, ξ₂).
-PHYSICS_SLOTS = ((), (0,), (1,), (2,), (1, 1), (1, 2), (2, 2))
+#: The physics' slots: value, ∂t, ∂₁, ∂₂ (axes t, ξ₁, ξ₂).
+PHYSICS_SLOTS = ((), (0,), (1,), (2,))
 
 
 def _operators(E, p):
-    """∂x, ∂z and ∇² of a channel from the grid's slots and the payload's
-    factors (A_1x, A_1z, A_2x, A_2z, ∇²ξ₁, ∇²ξ₂)."""
-    a1x, a1z, a2x, a2z, l1, l2 = (p[i] for i in range(6))
-    g11 = a1x * a1x + a1z * a1z
-    g12 = a1x * a2x + a1z * a2z
-    g22 = a2x * a2x + a2z * a2z
+    """∂x and ∂z of a channel from the grid's slots and the payload's
+    factors (A_1x, A_1z, A_2x, A_2z)."""
+    a1x, a1z, a2x, a2z = (p[i] for i in range(4))
 
     def dx(c):
         return a1x * E[2][c] + a2x * E[3][c]
 
     def dz(c):
         return a1z * E[2][c] + a2z * E[3][c]
-
-    def lap(c):
-        return (g11 * E[4][c] + 2.0 * g12 * E[5][c] + g22 * E[6][c]
-                + l1 * E[2][c] + l2 * E[3][c])
-    return dx, dz, lap
+    return dx, dz
 
 
 def _continuity(E, p, k):
-    dx, dz, _ = _operators(E, p)
+    dx, dz = _operators(E, p)
     return (k.L / k.U) * (dx(VX) + dz(VZ))
 
 
 def _momentum(E, p, k, c, d):
-    dx, dz, lap = _operators(E, p)
+    dx, dz = _operators(E, p)
     vx, vz = E[0][VX], E[0][VZ]
-    return (k.L / (k.U * k.U)) * (E[1][c] + vx * dx(c) + vz * dz(c) + d(P) - k.nu * lap(c))
+    return (k.L / (k.U * k.U)) * (E[1][c] + vx * dx(c) + vz * dz(c) + d(P))
 
 
 def _momentum_x(E, p, k):

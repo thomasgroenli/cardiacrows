@@ -133,7 +133,7 @@ class Collocation(unittest.TestCase):
         totals = []
         for n in (5000, 10000):
             s = System(space)
-            t = s.add_physics(from_boundary(d, n, seed=2), continuity=1.0, momentum=0.5, nu=1e-3)
+            t = s.add_physics(from_boundary(d, n, seed=2), continuity=1.0, momentum=0.5)
             self.assertEqual(t.weight.shape, (1, 3))
             totals.append(float(t.weight[0, 0]) * n)
         self.assertAlmostEqual(totals[0], totals[1], delta=0.03 * totals[0])
@@ -148,7 +148,7 @@ class Builder(unittest.TestCase):
         s = System(space)
         s.add_doppler(1.0, c)
         s.add_censored(0.5, c, d, cut=0.27)
-        s.add_physics(from_boundary(d, 3000, seed=3), continuity=0.5, momentum=0.25, nu=1e-3)
+        s.add_physics(from_boundary(d, 3000, seed=3), continuity=0.5, momentum=0.25)
         s.add_no_penetration(1.0, d)
         return s
 
