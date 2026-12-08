@@ -1,28 +1,39 @@
 """The ECHO LAB adapter without a service: the CFI to a Clip (axes, the
 Doppler sign, the apex frame), the domain read from a sampled contour (the
-shift by the pose's origin, the clock, the wall), and the published
-velocity source (grid, clock, validity, provenance; validated by
-echolab_data when it is importable)."""
+shift by the pose's origin, the clock, the wall), the published velocity
+source (grid, clock, validity, provenance; validated by echolab_data when it
+is importable), and a saved workspace read from disk (its files found and
+verified, its CFI and domain; needs echolab_data and ECHO LAB's backend)."""
 
 from __future__ import annotations
 
+import hashlib
+import json
 import os
+import shutil
 import sys
+import tempfile
 import unittest
+from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from cardiacrows import Polar                                  # noqa: E402
-from cardiacrows.echolab import (PA_PER_MMHG, RHO_BLOOD, Cfi, pressure_as_vz,  # noqa: E402
-                                  pressure_source, read_domain, velocity_source)
+from cardiacrows.echolab import (PA_PER_MMHG, RHO_BLOOD, Cfi, Workspace, fingerprint,  # noqa: E402
+                                  pressure_as_vz, pressure_source, read_domain, velocity_source)
 
 try:
     import echolab_data                                         # noqa: F401
     HAVE_ECHOLAB = True
 except ImportError:
     HAVE_ECHOLAB = False
+try:
+    from echolab_app import sample_domain_curve                 # noqa: F401
+    HAVE_SAMPLER = HAVE_ECHOLAB
+except ImportError:
+    HAVE_SAMPLER = False
 
 ORIGIN = [0.0, 0.0, -0.0006]
 
@@ -170,6 +181,127 @@ class Adapter(unittest.TestCase):
         np.testing.assert_array_equal(b['data'][..., 0][inside[None].repeat(3, 0)], 0.0)
         self.assertTrue(np.isnan(b['data'][:, ~inside]).all())
         np.testing.assert_array_equal(b['validity'], a['validity'])
+
+
+def write_cfi(path, c: Cfi):
+    """``c`` as an ECHO Scientific Dataset with one CFI source, 'cfi'."""
+    description = dict(
+        label='cfi', short_name='CFI', long_name='Colour flow', type='scalar_field',
+        quantity='lag_one_correlation', representation='complex_r1', role='ultrasound.cfi', medium='blood',
+        value_origin='measured', interpretation={'status': 'declared'},
+        calibration={'unit': 'm/s', 'v_nyquist': c.vNyq}, geometry=c.geometry,
+        arrays={n: {'path': n, 'axes': ['time', 'radial', 'azimuth'], 'unit': 'arbitrary', 'time': 'time'}
+                for n in ('r0', 'r1')})
+    arrays = {'r0': c.r0.astype(np.float32), 'r1': c.r1, 'time': c.times,
+              'geometry/coordinates/radial': c.radial, 'geometry/coordinates/azimuth': c.azimuth}
+    echolab_data.write(path, [echolab_data.SourceInput(description, arrays)], dataset_name='clip')
+    return dict(filename=Path(path).name, size=Path(path).stat().st_size, fingerprint=fingerprint(path))
+
+
+def domains_document(times):
+    """The LV cavity as the app saves it (annotations v10, its linear time
+    interpolation explicit): 12 nodes on a circle of radius 1.5 cm around
+    (x, z) = (0, 5 cm) in the probe frame, the same at every keyframe."""
+    a = np.linspace(0, 2 * np.pi, 12, endpoint=False)
+    ring = np.stack([0.015 * np.cos(a), 0.05 + 0.015 * np.sin(a)], 1).tolist()
+    stored = dict(name='LV cavity', outside='hold', timeInterpolation='linear/1',
+                  keyframes=[dict(time=float(t), nodes=ring) for t in times])
+    return dict(profile='echo_lab.domains/1', identities=['lv-1'],
+                annotations=dict(format='ECHO LAB local domains', version=10, coordinates='probe-xz-m',
+                                 timeUnit='s', algorithm='mixed-spline-explicit-time/3', domains=[stored]))
+
+
+@unittest.skipUnless(HAVE_SAMPLER, "echolab_data or ECHO LAB's backend (echolab_app, echo_lab) is not importable")
+class SavedWorkspace(unittest.TestCase):
+    """A workspace as ECHO LAB saves it: Study.echolab, its dataset's file in
+    Study_artifacts/, referenced by relative path, size and fingerprint."""
+
+    def setUp(self):
+        self.dir = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.dir)
+        (self.dir / 'Study_artifacts').mkdir()
+        self.c = cfi()
+        self.file = self.dir / 'Study_artifacts' / 'clip.echo.h5'
+        reference = write_cfi(self.file, self.c)
+        self.entry = dict(id='dataset_1', name='J9TEST', kind='reference', **reference,
+                          relativePath='Study_artifacts/clip.echo.h5', results=[],
+                          domains=domains_document(self.c.times[[0, -1]]))
+        self.path = self.save()
+
+    def save(self):
+        path = self.dir / 'Study.echolab'
+        path.write_text(json.dumps(dict(profile='echolab.project/5', datasets=[self.entry])))
+        return path
+
+    def test_fingerprint(self):
+        """SHA-256 over the JSON [size, the 4 MiB slices' digests]."""
+        data = np.random.default_rng(0).bytes(4 * 1024 * 1024 + 10)
+        path = self.dir / 'blob'
+        path.write_bytes(data)
+        chunks = [hashlib.sha256(data[:4 * 1024 * 1024]).hexdigest(), hashlib.sha256(data[4 * 1024 * 1024:]).hexdigest()]
+        tree = json.dumps([len(data), chunks]).replace(' ', '')
+        self.assertEqual(fingerprint(path), 'sha256-tree-4m-v1:' + hashlib.sha256(tree.encode()).hexdigest())
+
+    def test_cfi(self):
+        """The one dataset with a CFI source, its arrays as written; its
+        revision is the file's fingerprint."""
+        dataset = Workspace(self.path).dataset()
+        self.assertEqual(dataset.id, 'dataset_1')
+        got = dataset.read_cfi()
+        self.assertEqual((got.key, got.revision), ('cfi', self.entry['fingerprint']))
+        np.testing.assert_array_equal(got.r1, self.c.r1)
+        np.testing.assert_array_equal(got.r0, self.c.r0)
+        for name in ('times', 'radial', 'azimuth'):
+            np.testing.assert_array_equal(getattr(got, name), getattr(self.c, name))
+        self.assertEqual(got.vNyq, self.c.vNyq)
+        np.testing.assert_allclose(got.origin, [0.0, -0.0006])
+
+    def test_domain(self):
+        """The saved domain, sampled by ECHO LAB over the CFI's clock: in the
+        apex frame, times from the first frame, all wall; its explicit linear
+        interpolation is left implicit as the app holds it."""
+        dataset = Workspace(self.path).dataset('J9TEST')
+        definition, = dataset.domain_definitions()
+        self.assertEqual(definition['id'], 'lv-1')
+        self.assertNotIn('timeInterpolation', definition)
+        domain, info = dataset.read_domain('LV cavity', self.c, dt=0.01, points=40)
+        np.testing.assert_allclose(domain.times[[0, -1]], [0.0, self.c.times[-1] - self.c.times[0]])
+        x, z = domain.positions[..., 0], domain.positions[..., 1] - 0.05 - 0.0006
+        np.testing.assert_allclose(np.hypot(x, z), 0.015, rtol=0.02)
+        self.assertTrue(domain.wall.all())
+        self.assertEqual((info['name'], info['id'], info['points']), ('LV cavity', 'lv-1', 40))
+        with self.assertRaises(ValueError):
+            dataset.read_domain('RV cavity', self.c)
+
+    def test_files(self):
+        """A moved file is found in a locate folder; a changed one is refused."""
+        elsewhere = self.dir / 'moved'
+        elsewhere.mkdir()
+        self.file.rename(elsewhere / self.file.name)
+        with self.assertRaises(FileNotFoundError):
+            Workspace(self.path).dataset('dataset_1').read_cfi()
+        self.assertEqual(Workspace(self.path, locate=[elsewhere]).dataset().read_cfi().key, 'cfi')
+        with open(elsewhere / self.file.name, 'ab') as f:
+            f.write(b'\0')
+        with self.assertRaisesRegex(FileNotFoundError, 'changed'):
+            Workspace(self.path, locate=[elsewhere]).dataset().read_cfi()
+
+    def test_attachment(self):
+        """An attachment result's sources join the dataset under their
+        workspace keys."""
+        other = cfi()
+        other = Cfi('cfi', 'rev', other.r0, np.conj(other.r1), other.times, other.radial, other.azimuth,
+                    other.vNyq, other.geometry)
+        reference = write_cfi(self.dir / 'Study_artifacts' / 'tracking.echo.h5', other)
+        self.entry['results'] = [dict(type='attachment', keys={'cfi': 'cfi_2'}, **reference,
+                                      relativePath='Study_artifacts/tracking.echo.h5')]
+        dataset = Workspace(self.save()).dataset()
+        self.assertEqual(sorted(dataset.cfi_keys()), ['cfi', 'cfi_2'])
+        with self.assertRaises(ValueError):
+            dataset.read_cfi()
+        got = dataset.read_cfi('cfi_2')
+        self.assertEqual(got.revision, reference['fingerprint'])
+        np.testing.assert_array_equal(got.r1, other.r1)
 
 
 if __name__ == '__main__':
