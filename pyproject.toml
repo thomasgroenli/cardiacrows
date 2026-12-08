@@ -4,17 +4,13 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "cardiacrows"
-version = "0.1.0"
-description = "Cardiac colour-flow reconstruction as rows: acquisition-frame Doppler, unwrapping, polar physics and image rows for the vkjet solver"
+version = "0.2.0"
+description = "Cardiac colour flow as a row system for rowsolve, on the scan's own grid"
 readme = "README.md"
 requires-python = ">=3.10"
-dependencies = ["numpy>=1.24", "scipy>=1.10"]
-# vkjet (the solver) and volkano (its Vulkan binding) are installed from source
-# and put on PYTHONPATH; matplotlib + ffmpeg only for the videos.
+dependencies = ["numpy>=1.24", "h5py"]
+# gsvk and rowsolve are installed from source and put on PYTHONPATH.
 
-[project.optional-dependencies]
-viz = ["matplotlib"]
-dev = ["pytest"]
 
 [tool.setuptools]
 packages = ["cardiacrows"]

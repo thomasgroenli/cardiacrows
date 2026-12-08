@@ -1,7 +1,7 @@
 """Export a GE recording into what cardiacrows needs.
 
-Runs in the doppler_lib environment (it needs pysound/doppler_lib), NOT the
-vkflow one — hence a separate script from the row authoring.
+Runs in the doppler_lib environment (it needs pysound/doppler_lib), a
+separate script from the row authoring.
 
     FILE=/path/to/dicom TAG=name  <doppler_lib venv>/bin/python \
         examples/invivo_export.py

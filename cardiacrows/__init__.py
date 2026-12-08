@@ -1,24 +1,31 @@
-"""cardiacrows — cardiac colour-flow reconstruction as ROWS for the vkjet solver.
+"""cardiacrows: cardiac colour flow as a row system (rowsolve docs/ROWSYSTEM.md §4).
 
-Everything domain-specific lives here and nothing solver-specific does: a clip
-(the scanner's autocorrelation estimates, B-mode, ECG) becomes a row system —
-Doppler rows in the acquisition frame with their modulus and power weights,
-Itoh pair rows for unwrapping, polar continuity / momentum / optical-flow rows,
-B-mode image rows — and vkjet solves exactly that system.
+    clip   = Clip.load('~/data/invivo/J9HBLGOS')
+    domain = Domain.from_annotation('~/J9HBLGOS_ann.h5', clip)
+    space  = polar_space(t_range, r_range, theta_range, cells)
+    colloc = from_boundary(domain, n)
+    system = System(space)
+    system.add_doppler(scale, clip)
+    system.add_physics(colloc, continuity=..., momentum=...)
+    system.add_no_penetration(scale, domain)
+    solution = rowsolve.solve(system.row_system(), device)
 
-    from cardiacrows import Clip, Recipe, fit
-    clip = Clip.load("path/to/JA9EJG9O")          # data.npz (+ bmode.npz)
-    res = fit(clip, Recipe(), out="runs/JA9EJG9O")
+Recipe.build does the above from its settings (defaults, or given); cardiacrows.echolab reads
+the clip and the domain from a live ECHO LAB workspace and writes the fit
+back to it.
 
-Provenance: the design (physics are rows, unwrapping are rows, the wall is a
-field, no privileged preprocessing, no implicit regulariser in the solver) is
-Thomas Grønli's; see README.md.
+cardiacrows prepares the rows; rowsolve solves them; gsvk drives the
+splines.
 """
-from .clip import Clip                                         # noqa: F401
-from .recipe import Recipe, fit                                 # noqa: F401
-from .rows import doppler_rows, itoh_rows, physics_ops, physics_rows, bmode_rows  # noqa: F401
-from .frame import frame_payload, sector_colloc, polar_residuals, to_cartesian    # noqa: F401
-from .system import CardiacField, CardiacSystem, CardiacResult, Solve              # noqa: F401
-from .wall import Wall, wall_image_rows, no_penetration_rows, no_slip_rows, noslip_irls_weights  # noqa: F401
 
-__version__ = "0.1.0"
+from .clip import Clip
+from .domain import Domain
+from .grid import Polar, polar_space
+from .programs import L, U
+from .recipe import Recipe
+from .system import Collocation, System, from_boundary
+
+__version__ = '0.2.0'
+
+__all__ = ['Clip', 'Collocation', 'Domain', 'L', 'Polar', 'Recipe', 'System', 'U',
+           'from_boundary', 'polar_space']
