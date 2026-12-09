@@ -4,10 +4,11 @@ in, a rowsolve.RowSystem out.
     space  = polar_space(t_range, r_range, theta_range, cells)
     colloc = from_boundary(domain, n)
     system = System(space)
-    system.add_doppler(scale, clip)
+    system.add_doppler(scale, clip, within=ranges)
     system.add_censored(scale, clip, domain, cut)
     system.add_physics(colloc, continuity=..., momentum=...)
     system.add_no_penetration(scale, domain)
+    system.add_roughness(scale, wavelength, gauss_points(domain, ranges, cells))
     rows = system.row_system()            # or system.numpy(): its arrays
 
 Every family is an integral over its own domain, measured in the grid's
@@ -34,7 +35,7 @@ import rowsolve
 from . import programs as prog
 from .grid import Polar
 
-__all__ = ['Collocation', 'System', 'from_boundary']
+__all__ = ['Collocation', 'System', 'from_boundary', 'gauss_points']
 
 
 @dataclass(frozen=True)
@@ -79,6 +80,24 @@ def from_boundary(domain, n: int, grid=Polar, seed: int = 0, batch: int = 1 << 1
     return Collocation(pts[:n], float(np.prod(hi - lo) * inside_share))
 
 
+def gauss_points(domain, ranges, cells, grid=Polar) -> Collocation:
+    """Two Gauss–Legendre points per axis in every cell of the uniform
+    grid ``cells`` over ``ranges`` in (t, ξ₁, ξ₂), kept where they fall
+    inside the domain: eight per cell, each standing for an eighth of the
+    cell's measure. Every cell inside the domain is covered."""
+    axes = []
+    for (lo, hi), n in zip(ranges, cells):
+        h = (float(hi) - float(lo)) / int(n)
+        mid = float(lo) + h * (np.arange(int(n)) + 0.5)
+        off = h / (2.0 * np.sqrt(3.0))
+        axes.append(np.sort(np.r_[mid - off, mid + off]))
+    pts = np.stack(np.meshgrid(*axes, indexing='ij'), -1).reshape(-1, 3)
+    w = grid.to_world(pts[:, 0], pts[:, 1], pts[:, 2])
+    pts = pts[domain.inside(w[:, 0], w[:, 1], w[:, 2])]
+    cell = float(np.prod([(float(hi) - float(lo)) / int(n) for (lo, hi), n in zip(ranges, cells)]))
+    return Collocation(pts, len(pts) * cell / 8.0)
+
+
 class System:
     """The builder of one row system on ``space`` over ``grid``'s
     coordinates, with Cartesian channels (v_x, v_z, p). Add families, then
@@ -102,13 +121,21 @@ class System:
 
     # ---- the families ---------------------------------------------------------------------
     def add_doppler(self, scale: float, clip, coh_min: float = 0.5, tau: float = 0.10,
-                    n_pack: int = 12) -> rowsolve.Term:
+                    n_pack: int = 12, within=None) -> rowsolve.Term:
         """Wrapped Doppler rows at the clip's coherent samples (coherence >
         coh_min): (b·v − s)/U with the wrapped Gaussian of period 2 vNyq/U at
-        temperature tau. q is the sample's quality (Clip.quality); Δμ the
-        scan cell's measure, Δt Δr Δθ, over L·T."""
+        temperature tau. q is the sample's quality (Clip.quality, over all
+        the coherent samples); Δμ the scan cell's measure, Δt Δr Δθ, over
+        L·T. ``within``, the space's ranges ((t0, t1), (ξ₁ lo, hi), (ξ₂ lo,
+        hi)), keeps only the samples inside them: a sample outside the space
+        says nothing about it."""
         g, s, mask = clip.samples(coh_min)
         q, _ = clip.quality(mask, n_pack=n_pack)
+        if within is not None:
+            keep = np.ones(len(g), bool)
+            for ax, (lo, hi) in enumerate(within):
+                keep &= (g[:, ax] >= lo) & (g[:, ax] <= hi)
+            g, s, q = g[keep], s[keep], q[keep]
         dt, dr, dth = clip.cell
         dmu = dt * dr * dth / (prog.L * self.T)
         b = self.grid.beam(g[:, 2])
@@ -192,6 +219,27 @@ class System:
         return self._add(rowsolve.Term('no_penetration', g, prog.NO_PENETRATION,
                                        payload=np.column_stack([n, vn]), consts={'U': prog.U},
                                        weight=(float(scale) * dmu)[:, None]))
+
+    def add_roughness(self, scale: float, wavelength: float, points: Collocation) -> rowsolve.Term:
+        """Roughness rows (programs.ROUGHNESS) at ``points`` (gauss_points:
+        inside the domain): the velocity's third derivatives along the
+        grid's arc lengths, (ℓ³/U) ∂³v with ℓ = wavelength / 2π; weight
+        scale × Δμ, with Δμ as the physics'. At the Doppler family's scale,
+        the beam component passes a wave of wavenumber k with gain about
+        1 / (1 + (kℓ)⁶ / w), w the data's weight per area (q times the share
+        of samples with a reading): half at ``wavelength`` where w = 1,
+        longer where the data are weaker (by w^(-1/6)). Smooth fields cost
+        nothing, so there is no pull toward zero flow; the pressure is not
+        penalised."""
+        wavelength = float(wavelength)
+        if not wavelength > 0:
+            raise ValueError(f'add_roughness: wavelength must be positive, got {wavelength}')
+        ell = wavelength / (2.0 * np.pi)
+        payload = self.grid.inverse_scales(points.points[:, 1], points.points[:, 2])
+        return self._add(rowsolve.Term('roughness', points.points, prog.ROUGHNESS,
+                                       slots=prog.ROUGHNESS_SLOTS, payload=payload,
+                                       consts={'f': ell ** 3 / prog.U},
+                                       weight=float(scale) * self._dmu(points)))
 
     # ---- the system -----------------------------------------------------------------------
     def row_system(self) -> rowsolve.RowSystem:
