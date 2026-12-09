@@ -2,7 +2,7 @@
 Jacobian factors, against the same equations evaluated in world coordinates
 (analytic derivatives of known fields); the Doppler, no-penetration and
 censored residuals; the wrapped loss's period; the stopband loss's dead
-zones. Host only (programs evaluated on numbers)."""
+zones; the roughness' isotropy. Host only (programs evaluated on numbers)."""
 
 from __future__ import annotations
 
@@ -87,6 +87,29 @@ class Physics(unittest.TestCase):
         self.assertAlmostEqual(float(cont[0]), 0.1 * (0.3 + 0.7))
         self.assertAlmostEqual(float(mx[0]), 0.1 * (1.0 * 0.3 + 0.5))
         self.assertAlmostEqual(float(mz[0]), 0.1 * (2.0 * 0.7))
+
+
+class Roughness(unittest.TestCase):
+
+    def test_isotropic_third_derivatives(self):
+        """For a plane wave A_c cos(k_r r + k_θ θ) the residuals' squares sum
+        to f² A_c² sin²φ (k_r² + k_s²)³ per channel, k_s = k_θ / r the
+        wavenumber along the arc: the same cost in every direction."""
+        rng = np.random.default_rng(1)
+        n = 50
+        kr, kth = rng.uniform(-300, 300, n), rng.uniform(-20, 20, n)
+        r, phi = rng.uniform(0.02, 0.08, n), rng.uniform(0, 2 * np.pi, n)
+        A = np.array([0.7, -0.4, 5.0])                       # v_x, v_z, p
+        sin = np.sin(phi)
+        E = [A[:, None] * (kr ** (3 - j) * kth ** j * sin)[None, :] for j in range(4)]
+        pay = Polar.inverse_scales(r, np.zeros(n)).T
+        f = 0.0013 ** 3
+        res = np.array(P.ROUGHNESS(E, pay, {'f': f}))
+        self.assertEqual(res.shape, (8, n))
+        ks = kth / r
+        want = f ** 2 * sin ** 2 * (kr ** 2 + ks ** 2) ** 3
+        np.testing.assert_allclose((res[:4] ** 2).sum(0), A[0] ** 2 * want, rtol=1e-6)   # √3 as a float32 constant
+        np.testing.assert_allclose((res[4:] ** 2).sum(0), A[1] ** 2 * want, rtol=1e-6)
 
 
 class Data(unittest.TestCase):

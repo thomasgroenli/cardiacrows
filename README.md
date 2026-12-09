@@ -9,17 +9,19 @@ design (§4 is this package's part).
 
 ```python
 import gsvk, rowsolve
-from cardiacrows import Clip, Domain, System, from_boundary, polar_space
+from cardiacrows import Clip, Domain, System, from_boundary, gauss_points, polar_space
 
 clip = Clip.load('~/data/invivo/J9HBLGOS')                  # data.npz (+ bmode.npz) from tools/export_ge.py
 domain = Domain.from_annotation('~/J9HBLGOS_ann.h5', clip)  # the LV cavity's curve over time
-space = polar_space((0, clip.t_span), r_range, theta_range, cells)   # the scan's own grid (t, r, θ)
+ranges = ((0, clip.t_span), r_range, theta_range)            # the scan's own grid (t, r, θ)
+space = polar_space(*ranges, cells)
 
 system = System(space)
-system.add_doppler(1.0, clip)                                # wrapped Doppler, quality-weighted
+system.add_doppler(1.0, clip, within=ranges)                 # wrapped Doppler, quality-weighted
 system.add_censored(0.6, clip, domain, cut=0.27)             # no reading: in the stopband, ±0.27 vNyq
 system.add_physics(from_boundary(domain, n), continuity=0.03, momentum=0.0003)
-system.add_no_penetration(0.03, domain)
+system.add_no_penetration(0.0003, domain)
+system.add_roughness(1.0, 8e-3, gauss_points(domain, ranges, cells))   # damps scales below ~8 mm
 rows = system.row_system()
 rows.save('system.npz')                                      # the experiment; rows.hash() is its identity
 
@@ -28,12 +30,16 @@ v = solution(grid_points)                                    # (v_x, v_z, p) at 
 ```
 
 `Recipe().build(clip, domain)` does the same from the recipe's settings,
-each a field with a default that can be overridden (`Recipe(momentum=…)`):
-the space over the sector and the domain, the collocation, the families.
-The defaults keep the physics mostly continuity: momentum at a hundredth of
-continuity's scale and 15 ms time cells. At continuity's scale, 2D momentum
-pulled the fitted speed 11–18% below the readings (recipe.py has the
-measurements).
+each a field with a default that can be overridden (`Recipe(roughness=…)`):
+the space over the domain's box, the collocation, the families. The
+defaults (2026-12-09) were chosen on held-out readings:
+- **Time cells:** one per frame interval.
+- **Space:** 2 mm cells over the domain's box plus 4 mm.
+- **No-penetration:** at a hundredth of its former scale.
+- **Roughness:** 8 mm.
+- **Momentum:** at a hundredth of continuity's scale.
+
+recipe.py has the measurements.
 
 ## From a saved ECHO LAB workspace
 
@@ -117,6 +123,7 @@ It writes `system.npz`, `solution.npz` and `settings.json`.
 | `add_continuity`, `add_ns_x`, `add_ns_z` | one equation, its own term | the same |
 | `add_no_penetration` | (n·v − n·v_wall)/U at the wall records | Δμ = the record's length over r, × Δt |
 | `add_censored` | (b·v)/U at the samples with no reading in the domain, stopband loss | q = 1; Δμ = the scan cell's, as Doppler's |
+| `add_roughness` | (ℓ³/U) ∂³v_x, ∂³v_z along the arc lengths (∂s₁³, √3 ∂s₁²∂s₂, √3 ∂s₁∂s₂², ∂s₂³), ℓ = wavelength/2π, at `gauss_points` inside the domain | q = 1; Δμ = an eighth of the cell |
 
 - **Units.** U = 1 m/s and L = 0.1 m are fixed constants of the recipe
   (`cardiacrows.programs`), and T = L/U.
@@ -127,6 +134,17 @@ It writes `system.npz`, `solution.npz` and `settings.json`.
   weight doesn't change with how densely it is sampled.
 - **Collocation.** `from_boundary(domain, n)` spreads n points evenly in
   grid coordinates inside the domain.
+- **Doppler rows within the space.** `add_doppler(…, within=ranges)` keeps
+  the samples inside the space's ranges. A sample outside says nothing
+  about the space.
+- **Roughness.** A plane wave costs (ℓk)⁶ in any direction, and a field
+  that is constant, linear or quadratic in space costs nothing, so there is
+  no pull toward zero flow. At the Doppler family's scale, the beam
+  component keeps a wave of wavenumber k with gain about
+  1/(1 + (kℓ)⁶/w), where w is the data's weight per area (q times the
+  share of samples with a reading). The gain is half at the given
+  wavelength where w = 1, and the wavelength stretches by w^(−1/6) where
+  the data are weaker. The pressure is not penalised.
 - **Censored rows.** Samples with no reading (coherence at or below the
   Doppler's threshold) and power below `snr_db` over the noise floor, inside
   the domain: flow the clutter filter removed. The loss

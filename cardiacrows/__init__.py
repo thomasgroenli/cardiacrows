@@ -5,9 +5,10 @@
     space  = polar_space(t_range, r_range, theta_range, cells)
     colloc = from_boundary(domain, n)
     system = System(space)
-    system.add_doppler(scale, clip)
+    system.add_doppler(scale, clip, within=ranges)
     system.add_physics(colloc, continuity=..., momentum=...)
     system.add_no_penetration(scale, domain)
+    system.add_roughness(scale, wavelength, gauss_points(domain, ranges, cells))
     solution = rowsolve.solve(system.row_system(), device)
 
 Recipe.build does the above from its settings (defaults, or given); cardiacrows.echolab reads
@@ -23,9 +24,9 @@ from .domain import Domain
 from .grid import Polar, polar_space
 from .programs import L, U
 from .recipe import Recipe
-from .system import Collocation, System, from_boundary
+from .system import Collocation, System, from_boundary, gauss_points
 
 __version__ = '0.2.0'
 
 __all__ = ['Clip', 'Collocation', 'Domain', 'L', 'Polar', 'Recipe', 'System', 'U',
-           'from_boundary', 'polar_space']
+           'from_boundary', 'gauss_points', 'polar_space']

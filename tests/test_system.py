@@ -1,8 +1,9 @@
 """The builder on a synthetic clip and a moving circular domain: the clip's
 samples and quality, its censored samples, the domain's inside test and
 boundary, from_boundary (even in grid coordinates, the domain's measure), the
-weights as quadrature (independent of the sampling density), the censored
-rows, the RowSystem it makes, and a short solve on the GPU
+weights as quadrature (independent of the sampling density), the Gauss
+points, the Doppler rows within the space, the censored and roughness rows,
+the RowSystem it makes, and a short solve on the GPU
 ($GSVK_TEST_DEVICE, default 0)."""
 
 from __future__ import annotations
@@ -17,7 +18,8 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import gsvk                                                     # noqa: E402
 import rowsolve                                                 # noqa: E402
 from cardiacrows import (Clip, Domain, Polar, System, from_boundary,  # noqa: E402
-                         polar_space)
+                         gauss_points, polar_space)
+from cardiacrows import programs as prog                        # noqa: E402
 
 R0, RC, RAD = 0.05, 0.004, 0.012       # the circle's centre (r, θ = RC rad), its radius
 CORE = 0.004                           # the filtered core's radius
@@ -139,17 +141,43 @@ class Collocation(unittest.TestCase):
         self.assertAlmostEqual(totals[0], totals[1], delta=0.03 * totals[0])
 
 
+class GaussPoints(unittest.TestCase):
+
+    def test_cells_inside_the_domain(self):
+        """Eight points in a cell inside the domain, none outside it; the
+        points' measure is the domain's (∫∫ dr dθ dt = t_span × area / R0)."""
+        c = clip()
+        d = domain(c)
+        ranges = ((0.0, c.t_span), (R0 - 0.02, R0 + 0.02), (RC - 0.4, RC + 0.4))
+        cells = (5, 40, 40)
+        gp = gauss_points(d, ranges, cells)
+        w = Polar.to_world(*gp.points.T)
+        self.assertTrue(d.inside(w[:, 0], w[:, 1], w[:, 2]).all())
+        idx = np.stack([np.floor((gp.points[:, a] - lo) / ((hi - lo) / n)).astype(int)
+                        for a, ((lo, hi), n) in enumerate(zip(ranges, cells))], 1)
+        _, counts = np.unique(idx, axis=0, return_counts=True)
+        self.assertEqual(counts.max(), 8)
+        mid = np.all(idx == [2, 20, 20], axis=1).sum()            # the circle's centre, mid-clip
+        self.assertEqual(mid, 8)
+        area = np.pi * RAD ** 2
+        self.assertAlmostEqual(gp.volume / c.t_span, area / R0, delta=0.03 * area / R0)
+
+
 class Builder(unittest.TestCase):
+
+    SPACE = ((0.005, 0.09), (-0.55, 0.55), (4, 12, 10))
 
     def build(self):
         c = clip()
         d = domain(c)
-        space = polar_space((0, c.t_span), (0.005, 0.09), (-0.55, 0.55), (4, 12, 10))
-        s = System(space)
-        s.add_doppler(1.0, c)
+        (r_range, th_range, cells) = self.SPACE
+        ranges = ((0, c.t_span), r_range, th_range)
+        s = System(polar_space(*ranges, cells))
+        s.add_doppler(1.0, c, within=ranges)
         s.add_censored(0.5, c, d, cut=0.27)
         s.add_physics(from_boundary(d, 3000, seed=3), continuity=0.5, momentum=0.25)
         s.add_no_penetration(1.0, d)
+        s.add_roughness(1.0, 8e-3, gauss_points(d, ranges, cells))
         return s
 
     def test_row_system(self):
@@ -158,13 +186,14 @@ class Builder(unittest.TestCase):
         s = self.build()
         rs = s.row_system()
         self.assertEqual([t.name for t in rs.terms],
-                         ['doppler', 'censored', 'physics', 'no_penetration'])
+                         ['doppler', 'censored', 'physics', 'no_penetration', 'roughness'])
         self.assertEqual([t.weight.shape for t in rs.terms], [(rs.terms[0].n, 1), (1, 1), (1, 3),
-                                                             (rs.terms[3].n, 1)])
+                                                             (rs.terms[3].n, 1), (1, 1)])
         self.assertEqual(rs.n_ch, 3)
         self.assertEqual(rowsolve.RowSystem.from_arrays(s.numpy()).hash(), rs.hash())
         sizes = rs.check()
-        self.assertEqual(set(sizes), {'doppler', 'censored', 'physics', 'no_penetration'})
+        self.assertEqual(set(sizes), {'doppler', 'censored', 'physics', 'no_penetration',
+                                      'roughness'})
         with self.assertRaises(ValueError):
             s.add_doppler(1.0, clip())                           # the same family twice
 
@@ -189,6 +218,39 @@ class Builder(unittest.TestCase):
         for bad in (1.0, -0.1):
             with self.assertRaises(ValueError):
                 System(s.space).add_censored(1.0, c, d, cut=bad)
+
+    def test_doppler_within(self):
+        """Within the space's ranges, the Doppler rows are the coherent
+        samples inside them, with the qualities they have among all."""
+        c = clip()
+        every = System(polar_space((0, c.t_span), (0.005, 0.09), (-0.55, 0.55), (4, 12, 10)))
+        t_all = every.add_doppler(1.0, c)
+        ranges = ((0, c.t_span), (0.04, 0.06), (-0.2, 0.3))
+        t = System(polar_space(*ranges, (4, 6, 6))).add_doppler(1.0, c, within=ranges)
+        inside = np.ones(t_all.n, bool)
+        for a, (lo, hi) in enumerate(ranges):
+            inside &= (t_all.x[:, a] >= lo) & (t_all.x[:, a] <= hi)
+        self.assertTrue(0 < t.n == inside.sum() < t_all.n)
+        np.testing.assert_array_equal(t.x, t_all.x[inside])
+        np.testing.assert_array_equal(t.weight, t_all.weight[inside])
+
+    def test_roughness_rows(self):
+        """Roughness rows: weight scale × Δμ (a Gauss point's eighth of its
+        cell over L·T), ℓ³/U with ℓ = wavelength / 2π, the payload 1/h; a
+        wavelength must be positive."""
+        c = clip()
+        d = domain(c)
+        ranges, cells = ((0, c.t_span), (0.03, 0.07), (-0.3, 0.3)), (3, 10, 10)
+        s = System(polar_space(*ranges, cells))
+        t = s.add_roughness(0.5, 6e-3, gauss_points(d, ranges, cells))
+        cell = c.t_span / 3 * 0.004 * 0.06
+        self.assertAlmostEqual(float(t.weight[0, 0]), 0.5 * cell / 8 / (0.1 * 0.1), places=12)
+        self.assertAlmostEqual(t.consts['f'], (6e-3 / (2 * np.pi)) ** 3 / prog.U, places=15)
+        np.testing.assert_allclose(t.payload, Polar.inverse_scales(t.x[:, 1], t.x[:, 2]))
+        self.assertEqual(t.slots, prog.ROUGHNESS_SLOTS)
+        for bad in (0.0, -1e-3):
+            with self.assertRaises(ValueError):
+                System(s.space).add_roughness(1.0, bad, gauss_points(d, ranges, cells))
 
     def test_solve(self):
         """A short solve on the GPU lowers the objective and reads back."""

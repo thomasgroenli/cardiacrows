@@ -54,6 +54,13 @@ class Polar:
         return np.stack([s, c, c / r, -s / r], -1)
 
     @staticmethod
+    def inverse_scales(r, theta) -> np.ndarray:
+        """Per point, the payload the roughness reads: (1/h_r, 1/h_θ), an
+        arc length along axis i being h_i dξ_i. For polar, h = (1, r)."""
+        r, _ = np.broadcast_arrays(np.asarray(r, np.float64), np.asarray(theta, np.float64))
+        return np.stack([np.ones_like(r), 1.0 / r], -1)
+
+    @staticmethod
     def beam(theta) -> np.ndarray:
         """The beam's unit direction away from the probe, (b_x, b_z) =
         (sin θ, cos θ): the Doppler reading is b · v."""
